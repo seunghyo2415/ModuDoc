@@ -28,8 +28,9 @@ HWP/HWPX, DOCX, XLSX, PPTX, PDF, TXT, 이미지(JPG/PNG/WEBP/HEIC)를 열고, �
 
 ### 새 버전 내보내는 방법 (개발용)
 1. `app/build.gradle.kts`의 `versionCode`를 1 올리고 `versionName`을 바꿉니다. 바뀐 내용은 `RELEASE_NOTES.md`에 적습니다.
-2. `main`에 올리면 GitHub Actions가 서명된 APK를 만들어 Releases에 `v{versionCode}`로 올립니다(서명 Secrets 필요).
-3. 휴대폰 앱이 이 릴리스를 보고 업데이트 알림을 띄웁니다.
+2. 원래 서명 키로 `./gradlew assembleRelease` → `scripts/publish-update.sh` 를 실행합니다.
+3. `update/` 폴더(`modudoc.apk`, `version.json`)를 커밋해 `main`에 올리면, 휴대폰 앱이 `version.json`을 보고 업데이트 알림을 띄웁니다.
+   (받은 APK는 `version.json`의 SHA-256, 앱 이름, 서명 키를 확인한 뒤에만 설치됩니다.)
 
 ## 각인 사진 정리 사용법
 
@@ -46,7 +47,7 @@ HWP/HWPX, DOCX, XLSX, PPTX, PDF, TXT, 이미지(JPG/PNG/WEBP/HEIC)를 열고, �
 
 ## 개인정보
 
-- 인터넷(`INTERNET`)은 **앱 업데이트 확인·받기**에만 씁니다. 앱이 GitHub(`seunghyo2415/ModuDoc` Releases)에 "최신 버전 번호"를 묻고, 새 버전이 있으면 설치 파일을 받는 것이 전부입니다. 문서·사진·인식한 글자는 전송하지 않습니다.
+- 인터넷(`INTERNET`)은 **앱 업데이트 확인·받기**에만 씁니다. 앱이 GitHub(`seunghyo2415/ModuDoc` 저장소의 `update/version.json`)에 "최신 버전 번호"를 묻고, 새 버전이 있으면 설치 파일을 받는 것이 전부입니다. 문서·사진·인식한 글자는 전송하지 않습니다.
 - 문서 보기 화면(WebView)은 네트워크 읽기를 차단합니다.
 - ML Kit(글자 인식)의 사용 통계 전송 기능은 매니페스트에서 꺼 두었습니다.
 - 파일 접근은 Android 저장소 접근 프레임워크(SAF)로 사용자가 고른 파일에만 합니다.

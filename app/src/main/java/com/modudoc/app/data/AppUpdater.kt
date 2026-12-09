@@ -20,44 +20,41 @@ import java.security.MessageDigest
 
 /**
  * 앱 새 버전 확인·받기·설치.
- * - GitHub 저장소 Releases 의 "최신 릴리스"를 확인한다. 태그 이름 = "v{versionCode}" (예: v3), 첨부 파일 = APK.
+ * - GitHub 저장소의 update/version.json 을 읽어 versionCode 가 더 크면 새 버전으로 본다. APK 는 같은 폴더(update/).
  * - 서버로 보내는 것은 일반 요청(어떤 저장소의 최신 버전인지)뿐이며, 문서·사진·개인 정보는 보내지 않는다.
  * - 받은 APK 는 같은 앱 + 같은 서명 + 더 높은 버전인지 확인한 뒤에만 설치 화면을 연다.
  */
 object AppUpdater {
     const val REPO = "seunghyo2415/ModuDoc"
-    private const val LATEST = "https://api.github.com/repos/$REPO/releases/latest"
-    const val RELEASES_PAGE = "https://github.com/$REPO/releases/latest"
+    /** 저장소의 update/version.json (새 버전을 올릴 때 APK 와 함께 갱신) */
+    private const val BASE = "https://raw.githubusercontent.com/$REPO/main/update/"
+    private const val VERSION_JSON = BASE + "version.json"
 
-    data class Update(val versionCode: Int, val versionName: String, val notes: String, val apkUrl: String, val size: Long)
+    data class Update(val versionCode: Int, val versionName: String, val notes: String, val apkUrl: String, val size: Long, val sha256: String?)
 
     val currentCode: Int get() = BuildConfig.VERSION_CODE
     val currentName: String get() = BuildConfig.VERSION_NAME
 
     /** 새 버전이 있으면 정보, 없으면 null. 인터넷이 없거나 실패하면 예외 */
     suspend fun check(): Update? = withContext(Dispatchers.IO) {
-        val conn = (URL(LATEST).openConnection() as HttpURLConnection).apply {
+        val conn = (URL(VERSION_JSON + "?t=" + System.currentTimeMillis() / 60000).openConnection() as HttpURLConnection).apply {
             connectTimeout = 6000; readTimeout = 8000
-            setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("User-Agent", "ModuDoc-Android")
+            setRequestProperty("Cache-Control", "no-cache")
             useCaches = false
         }
         try {
-            if (conn.responseCode == 404) return@withContext null // 아직 릴리스 없음
+            if (conn.responseCode == 404) return@withContext null // 아직 올린 버전 없음
             if (conn.responseCode != 200) error("서버 응답 ${conn.responseCode}")
             val json = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-            val tag = json.optString("tag_name")
-            val code = Regex("\\d+").find(tag)?.value?.toIntOrNull() ?: return@withContext null
+            val code = json.optInt("versionCode", 0)
             if (code <= currentCode) return@withContext null
-            val assets = json.optJSONArray("assets") ?: return@withContext null
-            var url: String? = null; var size = -1L
-            for (i in 0 until assets.length()) {
-                val a = assets.getJSONObject(i)
-                if (a.optString("name").endsWith(".apk", ignoreCase = true)) { url = a.optString("browser_download_url"); size = a.optLong("size", -1); break }
-            }
-            if (url.isNullOrEmpty() || !url.startsWith("https://")) return@withContext null
-            val title = json.optString("name").ifBlank { tag }
-            Update(code, title, json.optString("body").trim(), url, size)
+            val apk = json.optString("apk").ifBlank { return@withContext null }
+            val url = if (apk.startsWith("https://")) apk else BASE + apk
+            Update(
+                code, json.optString("versionName", code.toString()), json.optString("notes").trim(), url,
+                json.optLong("size", -1), json.optString("sha256").lowercase().takeIf { it.length == 64 },
+            )
         } finally { conn.disconnect() }
     }
 
@@ -103,6 +100,12 @@ object AppUpdater {
                 }
             }
         } finally { conn.disconnect() }
+        if (u.sha256 != null) {
+            val md = MessageDigest.getInstance("SHA-256")
+            out.inputStream().use { ins -> val b = ByteArray(128 * 1024); while (true) { val n = ins.read(b); if (n < 0) break; md.update(b, 0, n) } }
+            val got = md.digest().joinToString("") { "%02x".format(it) }
+            if (got != u.sha256) { out.delete(); error("받은 파일이 손상되었습니다. 다시 시도하세요.") }
+        }
         verify(context, out, u.versionCode)
         out
     }

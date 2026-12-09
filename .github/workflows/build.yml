@@ -4,18 +4,18 @@
 # - 서명 키를 저장소 Secrets 에 등록하면 항상 같은 키로 서명되어 앱 업데이트 설치가 가능합니다.
 #   (등록하지 않으면 빌드마다 임시 키로 서명되므로, 새 버전 설치 시 기존 앱을 지워야 합니다)
 #   Secrets: KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD
-# - main 브랜치에 올렸을 때 app/build.gradle.kts 의 versionCode 가 새 숫자이고 서명 Secrets 가 있으면
-#   Releases 에 "v{versionCode}" 로 APK 를 올립니다 → 휴대폰 앱에 "업데이트가 있어요"가 뜹니다.
+# - 앱 업데이트 배포는 이 워크플로가 아니라 update/ 폴더(scripts/publish-update.sh)로 합니다.
 name: Build APK
 
 on:
   push:
     branches: [ "main", "master" ]
+    paths-ignore: [ "update/**" ]
   pull_request:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -49,7 +49,6 @@ jobs:
         run: |
           mkdir -p keystore
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "HAS_KEY=true" >> "$GITHUB_ENV"
             echo "$KEYSTORE_BASE64" | base64 -d > keystore/release.jks
             {
               echo "MODUDOC_KEYSTORE_PATH=$PWD/keystore/release.jks"
@@ -82,21 +81,6 @@ jobs:
           name: modudoc-apk
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
-
-      - name: 릴리스 올리기 (앱 업데이트 알림용)
-        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && env.HAS_KEY == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          CODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts)
-          NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
-          if gh release view "v$CODE" >/dev/null 2>&1; then
-            echo "v$CODE 릴리스가 이미 있어 건너뜁니다 (새로 올리려면 versionCode 를 올리세요)."
-            exit 0
-          fi
-          cp app/build/outputs/apk/release/app-release.apk "modudoc-$NAME.apk"
-          NOTES="RELEASE_NOTES.md"; [ -f "$NOTES" ] || { echo "모두문서 $NAME" > /tmp/notes.md; NOTES=/tmp/notes.md; }
-          gh release create "v$CODE" "modudoc-$NAME.apk" --title "모두문서 $NAME" --notes-file "$NOTES" --latest
 
       - name: 테스트용 샘플 문서 업로드
         uses: actions/upload-artifact@v7
