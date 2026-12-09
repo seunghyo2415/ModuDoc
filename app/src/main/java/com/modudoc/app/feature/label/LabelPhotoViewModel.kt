@@ -1,0 +1,405 @@
+package com.modudoc.app.feature.label
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.net.Uri
+import android.provider.DocumentsContract
+import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.modudoc.core.label.Consensus
+import com.modudoc.core.label.ReadChar
+import com.modudoc.core.label.VotedChar
+import com.modudoc.app.data.FileAccess
+import com.modudoc.app.feature.imagepdf.ImagePdfMaker
+import com.modudoc.app.feature.ocr.awaitResult
+import com.modudoc.app.ui.components.Busy
+import com.modudoc.core.label.LabelName
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.LocalDate
+
+/** 인식된 한 줄: 화면에 상자로 표시하고, 누르면 이 줄의 글자가 선택된다 */
+data class OcrLine(val text: String, val box: RectF, val score: Int)
+
+/** 저장 완료 기록 */
+data class SavedItem(val name: String, val movedOriginal: Boolean)
+
+/**
+ * 각인 사진 정리
+ * ① 제품 사진 촬영(또는 선택) → ② 각인 글자 사진 촬영 후 원하는 줄을 탭/영역 선택해 인식
+ * → ③ "각인문자. [yy.MM.dd].jpg" 이름으로 USB(또는 고른 폴더)에 저장하고 휴대폰 쪽 사본은 지움(잘라내기).
+ * 모든 인식은 휴대폰 안에서(ML Kit, 오프라인) 처리.
+ */
+class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
+    private val ctx: Context get() = getApplication()
+    private val prefs = app.getSharedPreferences("label_photo", Context.MODE_PRIVATE)
+    private val workDir = File(app.cacheDir, "label").apply { mkdirs() }
+    private val recognizer by lazy { TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build()) }
+    private val latin by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+
+    /** 저장할 제품 사진: 앱이 찍은 임시 파일 또는 사용자가 고른 사진 Uri */
+    val productFile = MutableStateFlow<File?>(prefs.getString("product", null)?.let(::File)?.takeIf { it.exists() })
+    val productPicked = MutableStateFlow<Uri?>(prefs.getString("picked", null)?.let(Uri::parse))
+    val ocrBitmap = MutableStateFlow<Bitmap?>(null)
+    val lines = MutableStateFlow<List<OcrLine>>(emptyList())
+    val selectedBox = MutableStateFlow<RectF?>(null)
+    val code = MutableStateFlow(prefs.getString("code", "") ?: "")
+    val onlyAlnum = MutableStateFlow(prefs.getBoolean("onlyAlnum", true))
+    /** 여러 번 읽은 결과의 글자별 투표 (null = 사람이 직접 입력) */
+    val chars = MutableStateFlow<List<VotedChar>?>(null)
+    val confirmed = MutableStateFlow<Set<Int>>(emptySet())
+    val readCount = MutableStateFlow(0)
+    val cropPreview = MutableStateFlow<Bitmap?>(null)
+    val template = MutableStateFlow(prefs.getString("template", LabelName.DEFAULT_TEMPLATE) ?: LabelName.DEFAULT_TEMPLATE)
+    val datePattern = MutableStateFlow(prefs.getString("datePattern", LabelName.DEFAULT_DATE_PATTERN) ?: LabelName.DEFAULT_DATE_PATTERN)
+    val folder = MutableStateFlow(prefs.getString("folder", null)?.let(Uri::parse))
+    val busy = MutableStateFlow<Busy?>(null)
+    val message = MutableStateFlow<String?>(null)
+    val saved = MutableStateFlow<List<SavedItem>>(emptyList())
+    val date: LocalDate get() = LocalDate.now()
+
+    init {
+        // 앱이 카메라를 띄운 사이 종료됐다가 돌아온 경우: 마지막 글자 사진을 다시 읽음
+        prefs.getString("ocrShot", null)?.let(::File)?.takeIf { it.exists() }?.let {
+            // 확인 표시는 저장되지 않으므로, 오타 방지를 위해 다시 읽어 확인부터 다시 한다
+            code.value = ""
+            recognizePhoto(Uri.fromFile(it))
+        }
+    }
+
+    fun hasProduct() = productFile.value != null || productPicked.value != null
+
+    // ---------------- ① 제품 사진 ----------------
+
+    /** 카메라 앱에 넘길 임시 파일 (FileProvider Uri). 갤러리에 남지 않도록 앱 캐시에 저장 */
+    fun newCaptureTarget(kind: String): Pair<File, Uri> {
+        val f = File(workDir, "${kind}_${System.currentTimeMillis()}.jpg")
+        prefs.edit().putString("pending_$kind", f.absolutePath).apply()
+        return f to androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".files", f)
+    }
+
+    fun pendingCapture(kind: String): File? = prefs.getString("pending_$kind", null)?.let(::File)
+
+    fun onProductCaptured(ok: Boolean) {
+        val f = pendingCapture("product")
+        prefs.edit().remove("pending_product").apply()
+        if (!ok || f == null || !f.exists() || f.length() == 0L) { f?.delete(); return }
+        clearProduct()
+        productFile.value = f
+        prefs.edit().putString("product", f.absolutePath).apply()
+    }
+
+    fun onProductPicked(uri: Uri) {
+        clearProduct()
+        runCatching { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+        productPicked.value = uri
+        prefs.edit().putString("picked", uri.toString()).apply()
+    }
+
+    private fun clearProduct() {
+        productFile.value?.delete()
+        productFile.value = null
+        productPicked.value = null
+        prefs.edit().remove("product").remove("picked").apply()
+    }
+
+    fun productUri(): Uri? = productFile.value?.let(Uri::fromFile) ?: productPicked.value
+
+    // ---------------- ② 글자 인식 ----------------
+
+    fun onOcrCaptured(ok: Boolean) {
+        val f = pendingCapture("ocr")
+        prefs.edit().remove("pending_ocr").apply()
+        if (!ok || f == null || !f.exists() || f.length() == 0L) { f?.delete(); return }
+        prefs.getString("ocrShot", null)?.let { File(it).takeIf { o -> o != f }?.delete() }
+        prefs.edit().putString("ocrShot", f.absolutePath).apply()
+        recognizePhoto(Uri.fromFile(f))
+    }
+
+    /** 제품 사진에서 바로 인식 (글자가 잘 보이게 찍었을 때) */
+    fun recognizeProduct() { productUri()?.let { recognizePhoto(it) } }
+
+    fun recognizePhoto(uri: Uri, restoring: Boolean = false) = viewModelScope.launch {
+        busy.value = Busy("글자를 찾는 중…")
+        try {
+            val bmp = withContext(Dispatchers.IO) { ImagePdfMaker.decode(ctx, uri, 4000) }
+            ocrBitmap.value = bmp
+            selectedBox.value = null
+            chars.value = null
+            cropPreview.value = null
+            val result = recognizer.process(InputImage.fromBitmap(bmp, 0)).awaitResult()
+            val found = result.textBlocks.flatMap { it.lines }.mapNotNull { l ->
+                val b = l.boundingBox ?: return@mapNotNull null
+                OcrLine(l.text, RectF(b), LabelName.score(LabelName.codePart(l.text)))
+            }
+            lines.value = found
+            if (found.isEmpty()) message.value = "글자를 찾지 못했습니다. 글자 부분을 손가락으로 드래그해 영역을 지정하거나, 더 가까이·밝게 다시 찍어 보세요."
+            else if (!restoring) {
+                // 영문+숫자가 섞인 가장 그럴듯한 줄을 자동 선택 (다른 후보와 점수 차가 있을 때만)
+                val sorted = found.sortedByDescending { it.score }
+                val best = sorted.first()
+                if (best.score >= 12 && (sorted.size == 1 || best.score > sorted[1].score)) verify(best.box, singleLine = true)
+            }
+        } catch (e: Throwable) {
+            message.value = "사진을 읽지 못했습니다: ${e.message}"
+        } finally { busy.value = null }
+    }
+
+    /** 줄 탭: 그 줄을 여러 방법으로 다시 읽어 확인 */
+    fun selectLine(line: OcrLine) { verify(line.box, singleLine = true) }
+
+    /** 드래그한 영역(비트맵 좌표)만 여러 방법으로 다시 읽어 확인 */
+    fun recognizeRegion(rect: RectF) { verify(rect, singleLine = false) }
+
+    /**
+     * 오타 방지 핵심: 선택한 부분을 잘라
+     *  - 확대 배율 3가지 + 대비 강화 + 색 반전(밝은 각인용) = 5가지 이미지로 만들고
+     *  - 서로 다른 인식 모델 2개(한글+영문 / 영문 전용)로 각각 읽어 총 10번 읽은 뒤
+     *  - 글자별로 투표한다. 한 번이라도 다르게 읽힌 글자, 확신도가 낮은 글자는 "확인 필요"로 표시.
+     */
+    private fun verify(box: RectF, singleLine: Boolean) = viewModelScope.launch {
+        val src = ocrBitmap.value ?: return@launch
+        val padY = box.height() * (if (singleLine) 0.35f else 0.08f)
+        val padX = box.height() * (if (singleLine) 0.3f else 0.05f)
+        val r = Rect(
+            (box.left - padX).toInt().coerceIn(0, src.width - 1), (box.top - padY).toInt().coerceIn(0, src.height - 1),
+            (box.right + padX).toInt().coerceIn(1, src.width), (box.bottom + padY).toInt().coerceIn(1, src.height),
+        )
+        if (r.width() < 8 || r.height() < 8) return@launch
+        selectedBox.value = RectF(box)
+        busy.value = Busy("여러 번 읽어 확인하는 중…", 0f)
+        try {
+            val variants = listOf(
+                // 모니터 화면 사진용: 확대 2종 + 물결무늬(모아레) 제거용 흐림 + 대비 강화 + 반전(어두운 화면/밝은 글자)
+                Variant(60f, Look.NORMAL), Variant(100f, Look.NORMAL), Variant(80f, Look.SMOOTH),
+                Variant(80f, Look.CONTRAST), Variant(80f, Look.INVERT),
+            )
+            val models = listOf(recognizer, latin)
+            val reads = ArrayList<List<ReadChar>>()
+            var step = 0
+            val lineH = if (singleLine) box.height() else estimateLineHeight(box)
+            for (v in variants) {
+                val crop = withContext(Dispatchers.Default) { cropForOcr(src, r, lineH, v) }
+                if (v.height == 100f && v.look == Look.NORMAL) cropPreview.value = crop
+                for (m in models) {
+                    val t = m.process(InputImage.fromBitmap(crop, 0)).awaitResult()
+                    reads += toRead(t, crop.height / 2f, singleLine)
+                    step++
+                    busy.value = Busy("여러 번 읽어 확인하는 중… ($step/${variants.size * models.size})", step / (variants.size * models.size).toFloat())
+                }
+            }
+            val voted = Consensus.vote(reads)
+            if (voted.isEmpty()) {
+                message.value = "선택한 부분에서 글자를 찾지 못했습니다. 영역을 조금 넓게 잡거나 더 가까이·밝게 다시 찍어 보세요."
+                return@launch
+            }
+            readCount.value = reads.count { it.isNotEmpty() }
+            confirmed.value = emptySet()
+            chars.value = voted
+            setCode(Consensus.text(voted), fromRecognition = true)
+        } catch (e: Throwable) {
+            message.value = "인식 실패: ${e.message}"
+        } finally { busy.value = null }
+    }
+
+    private fun estimateLineHeight(region: RectF): Float =
+        lines.value.filter { RectF.intersects(it.box, region) }.map { it.box.height() }.maxOrNull() ?: region.height()
+
+    /** 인식 결과 → 글자 목록. singleLine 이면 가운데에 가장 가까운 한 줄만 사용 */
+    private fun toRead(t: Text, centerY: Float, singleLine: Boolean): List<ReadChar> {
+        val all = t.textBlocks.flatMap { it.lines }.filter { it.boundingBox != null }
+        val chosen = if (singleLine) listOfNotNull(all.filter { LabelName.clean(it.text, onlyAlnum.value).isNotEmpty() }
+            .minByOrNull { kotlin.math.abs(it.boundingBox!!.exactCenterY() - centerY) })
+        else all.sortedWith(compareBy({ it.boundingBox!!.top / maxOf(1, it.boundingBox!!.height()) }, { it.boundingBox!!.left }))
+        val out = ArrayList<ReadChar>()
+        for (line in chosen) {
+            val els = line.elements.sortedBy { it.boundingBox?.left ?: 0 }
+            // 같은 줄의 "S/N:", "제조번호" 같은 항목 이름은 빼고 코드 부분만 (줄을 탭한 경우)
+            val pick = if (singleLine) LabelName.codeTokens(els.map { it.text }) else els.indices.map { it to 0 }
+            for ((idx, off) in pick) {
+                val el = els[idx]
+                // 글자별 확신도: 기호(symbol) 단위 정보가 있으면 사용
+                val raw = ArrayList<Pair<Char, Float>>()
+                val syms = el.symbols
+                if (syms.isNotEmpty()) syms.forEach { sy -> sy.text.forEach { c -> raw += c to sy.confidence } }
+                else el.text.forEach { c -> raw += c to el.confidence }
+                raw.drop(off).forEach { (c, conf) -> add(out, c, conf) }
+            }
+        }
+        return out
+    }
+
+    private fun add(out: MutableList<ReadChar>, c: Char, conf: Float) {
+        val u = c.uppercaseChar()
+        if (LabelName.keep(u, onlyAlnum.value)) out += ReadChar(u, if (conf > 0f) conf else -1f)
+    }
+
+    private enum class Look { NORMAL, SMOOTH, CONTRAST, INVERT }
+    private data class Variant(val height: Float, val look: Look)
+
+    /** 잘라낸 영역을 글자 높이가 [v.height]px 정도 되도록 확대(+흰 여백), 필요하면 흑백 대비 강화/반전 */
+    private fun cropForOcr(src: Bitmap, r: Rect, lineH: Float, v: Variant): Bitmap {
+        var s = (v.height / lineH.coerceAtLeast(4f)).coerceIn(0.3f, 6f)
+        if (r.width() * s > 3000) s = 3000f / r.width()
+        val pad = (v.height * 0.5f).toInt()
+        val out = Bitmap.createBitmap((r.width() * s).toInt().coerceAtLeast(1) + pad * 2, (r.height() * s).toInt().coerceAtLeast(1) + pad * 2, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        when (v.look) {
+            Look.NORMAL -> c.drawColor(android.graphics.Color.WHITE)
+            Look.SMOOTH -> {
+                // 화면 픽셀 격자·물결무늬를 없애기 위해 작게 줄였다가 다시 키움(부드럽게 흐림)
+                c.drawColor(android.graphics.Color.WHITE)
+                val sub = Bitmap.createBitmap(src, r.left, r.top, r.width(), r.height())
+                val small = Bitmap.createScaledBitmap(sub, (r.width() * s * 0.45f).toInt().coerceAtLeast(1), (r.height() * s * 0.45f).toInt().coerceAtLeast(1), true)
+                c.drawBitmap(small, null, RectF(pad.toFloat(), pad.toFloat(), pad + r.width() * s, pad + r.height() * s), paint)
+                if (sub != src) sub.recycle()
+                small.recycle()
+                return out
+            }
+            Look.CONTRAST, Look.INVERT -> {
+                val cm = ColorMatrix().apply { setSaturation(0f) }
+                val k = if (v.look == Look.INVERT) -1.8f else 1.8f
+                val t = if (v.look == Look.INVERT) (0.5f * 1.8f + 0.5f) * 255f else (-0.5f * k + 0.5f) * 255f
+                cm.postConcat(ColorMatrix(floatArrayOf(k, 0f, 0f, 0f, t, 0f, k, 0f, 0f, t, 0f, 0f, k, 0f, t, 0f, 0f, 0f, 1f, 0f)))
+                paint.colorFilter = ColorMatrixColorFilter(cm)
+                c.drawColor(android.graphics.Color.WHITE)
+            }
+        }
+        c.drawBitmap(src, r, RectF(pad.toFloat(), pad.toFloat(), pad + r.width() * s, pad + r.height() * s), paint)
+        return out
+    }
+
+    /** 각인 문자 설정. 사람이 직접 고친 경우(fromRecognition=false) 글자별 확인 표시는 지움(직접 입력 = 확인한 것으로 봄) */
+    fun setCode(text: String, fromRecognition: Boolean = false, clean: Boolean = false) {
+        val v = if (clean) LabelName.clean(text, onlyAlnum.value) else text
+        if (!fromRecognition && chars.value?.let { Consensus.text(it) } != v) chars.value = null
+        code.value = v
+        prefs.edit().putString("code", v).apply()
+    }
+
+    /** 글자 하나를 확인(또는 다른 글자로 교체) */
+    fun confirmChar(index: Int, ch: Char?) {
+        val list = chars.value ?: return
+        if (index !in list.indices) return
+        val newList = when (ch) {
+            null -> list.filterIndexed { i, _ -> i != index } // 삭제
+            else -> list.mapIndexed { i, vc -> if (i == index) vc.copy(ch = ch) else vc }
+        }
+        confirmed.value = if (ch == null) confirmed.value.filter { it != index }.map { if (it > index) it - 1 else it }.toSet()
+        else confirmed.value + index
+        chars.value = newList
+        code.value = Consensus.text(newList)
+        prefs.edit().putString("code", code.value).apply()
+    }
+
+    fun uncheckedCount(): Int = chars.value?.withIndex()?.count { (i, c) -> c.needsCheck && i !in confirmed.value } ?: 0
+
+    fun setTemplate(t: String) { template.value = t; prefs.edit().putString("template", t).apply() }
+    fun setDatePattern(p: String) { datePattern.value = p; prefs.edit().putString("datePattern", p).apply() }
+
+    fun setOnlyAlnum(v: Boolean) {
+        onlyAlnum.value = v
+        prefs.edit().putBoolean("onlyAlnum", v).apply()
+    }
+
+    // ---------------- ③ 저장(이동) ----------------
+
+    fun setFolder(uri: Uri) {
+        runCatching { ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+        folder.value = uri
+        prefs.edit().putString("folder", uri.toString()).apply()
+    }
+
+    fun folderName(): String? = folder.value?.let { u ->
+        runCatching { DocumentFile.fromTreeUri(ctx, u)?.name }.getOrNull() ?: u.lastPathSegment
+    }
+
+    private fun extension(): String {
+        val picked = productPicked.value ?: return "jpg"
+        val name = runCatching { FileAccess.meta(ctx, picked).name }.getOrNull().orEmpty()
+        return name.substringAfterLast('.', "").lowercase().takeIf { it.isNotEmpty() && it.length <= 5 } ?: "jpg"
+    }
+
+    fun fileNamePreview(): String = LabelName.fileName(code.value.ifBlank { "각인문자" }, date, extension(), template.value, datePattern.value)
+
+    /** 저장: 고른 폴더(USB)에 새 이름으로 복사 → 크기 확인 → 휴대폰 쪽 원본 삭제 (= 잘라내기) */
+    fun save(onNeedFolder: () -> Unit) = viewModelScope.launch {
+        val tree = folder.value
+        val src = productUri()
+        when {
+            src == null -> { message.value = "먼저 ① 제품 사진을 찍거나 선택하세요."; return@launch }
+            code.value.isBlank() -> { message.value = "② 각인 문자를 인식하거나 직접 입력하세요."; return@launch }
+            uncheckedCount() > 0 -> { message.value = "확인이 필요한 글자가 ${uncheckedCount()}개 있습니다.\n빨간색 글자를 눌러 사진과 비교한 뒤 맞는 글자를 골라 주세요."; return@launch }
+            tree == null -> { onNeedFolder(); return@launch }
+        }
+        busy.value = Busy("USB로 옮기는 중…", 0f)
+        try {
+            val name = LabelName.fileName(code.value, date, extension(), template.value, datePattern.value)
+            val written = withContext(Dispatchers.IO) {
+                val dir = DocumentFile.fromTreeUri(ctx, tree!!)
+                if (dir == null || !dir.exists() || !dir.canWrite()) throw FolderGone()
+                val mime = if (name.endsWith(".png")) "image/png" else "image/jpeg"
+                val dest = FileAccess.createInTree(ctx, tree, name, mime) ?: throw FolderGone()
+                val total = runCatching { FileAccess.meta(ctx, src!!).size }.getOrDefault(-1L)
+                val ins = ctx.contentResolver.openInputStream(src!!) ?: error("사진을 열 수 없습니다")
+                val outs = ctx.contentResolver.openOutputStream(dest, "w") ?: throw FolderGone()
+                ins.use { i -> outs.use { o -> FileAccess.copyWithProgress(i, o, total, { p -> busy.value = Busy("USB로 옮기는 중…", p) }) } }
+                val size = runCatching { DocumentFile.fromSingleUri(ctx, dest)?.length() ?: -1L }.getOrDefault(-1L)
+                if (total > 0 && size >= 0 && size != total) {
+                    runCatching { DocumentsContract.deleteDocument(ctx.contentResolver, dest) }
+                    error("복사한 파일 크기가 원본과 다릅니다. USB 연결을 확인하세요.")
+                }
+                DocumentFile.fromSingleUri(ctx, dest)?.name ?: name
+            }
+            // 원본 삭제 (잘라내기)
+            var moved = true
+            productFile.value?.let { it.delete() }
+            productPicked.value?.let { u -> moved = runCatching { DocumentsContract.deleteDocument(ctx.contentResolver, u) }.getOrDefault(false) }
+            saved.value = listOf(SavedItem(written, moved)) + saved.value
+            resetForNext()
+            message.value = "저장했습니다: $written" + if (!moved) "\n(고른 원본 사진은 이 앱이 지울 권한이 없어 휴대폰에 남아 있습니다)" else ""
+        } catch (e: FolderGone) {
+            message.value = "저장 폴더에 쓸 수 없습니다. USB가 연결돼 있는지 확인하고, 필요하면 저장 폴더를 다시 선택하세요."
+        } catch (e: Throwable) {
+            message.value = "저장 실패: ${e.message}"
+        } finally { busy.value = null }
+    }
+
+    private class FolderGone : Exception()
+
+    /** 다음 제품을 위해 초기화 */
+    fun resetForNext() {
+        productFile.value?.delete()
+        productFile.value = null
+        productPicked.value = null
+        ocrBitmap.value = null
+        lines.value = emptyList()
+        selectedBox.value = null
+        chars.value = null
+        confirmed.value = emptySet()
+        cropPreview.value = null
+        prefs.getString("ocrShot", null)?.let { File(it).delete() }
+        prefs.edit().remove("product").remove("picked").remove("ocrShot").remove("code").apply()
+        code.value = ""
+    }
+
+    override fun onCleared() { runCatching { recognizer.close() }; runCatching { latin.close() } }
+}

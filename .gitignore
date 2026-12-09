@@ -1,0 +1,11 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+captures/
+# 서명 키는 절대 커밋하지 마세요
+keystore.properties
+*.jks
+*.keystore
