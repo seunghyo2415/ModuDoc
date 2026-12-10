@@ -490,7 +490,64 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
         prefs.getString("ocrShot", null)?.let { File(it).delete() }
         prefs.edit().remove("product").remove("picked").remove("ocrShot").remove("code").apply()
         code.value = ""
+        readCount.value = 0
     }
+
+    // ---------------- 나가기 ----------------
+
+    /** 나갈 때 갤러리 저장 여부를 물어볼 사진 (이 앱에서 직접 찍은 사진만. 갤러리에서 고른 사진은 이미 갤러리에 있음) */
+    data class ExitPhoto(val file: File, val label: String, val galleryName: String)
+
+    fun exitPhotos(): List<ExitPhoto> {
+        val stamp = java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
+        val out = ArrayList<ExitPhoto>()
+        productFile.value?.takeIf { it.exists() }?.let {
+            val name = if (code.value.isNotBlank()) LabelName.fileName(code.value, date, "jpg", template.value, datePattern.value) else "모두문서_$stamp.jpg"
+            out += ExitPhoto(it, "① 저장할 사진 (금속 각인)", name)
+        }
+        prefs.getString("ocrShot", null)?.let(::File)?.takeIf { it.exists() }?.let {
+            out += ExitPhoto(it, "② 글자 읽기용 사진 (모니터)", "모두문서_글자_$stamp.jpg")
+        }
+        return out
+    }
+
+    /** 고른 사진을 갤러리(사진/모두문서 폴더)에 저장한 뒤 화면을 비우고 [then] 실행 */
+    fun saveToGalleryAndExit(photos: List<ExitPhoto>, then: () -> Unit) = viewModelScope.launch {
+        busy.value = Busy("갤러리에 저장하는 중…")
+        var failed = 0
+        withContext(Dispatchers.IO) {
+            for (p in photos) runCatching { saveToGallery(p.file, p.galleryName) }.onFailure { failed++ }
+        }
+        busy.value = null
+        if (failed > 0) { message.value = "사진 ${failed}장을 갤러리에 저장하지 못했습니다. 저장 공간을 확인하세요."; return@launch }
+        resetForNext()
+        then()
+    }
+
+    private fun saveToGallery(src: File, name: String) {
+        val cr = ctx.contentResolver
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, android.os.Environment.DIRECTORY_PICTURES + "/모두문서")
+                put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val uri = cr.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("저장 실패")
+        try {
+            (cr.openOutputStream(uri) ?: error("저장 실패")).use { o -> src.inputStream().use { it.copyTo(o) } }
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                cr.update(uri, android.content.ContentValues().apply { put(android.provider.MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+            }
+        } catch (e: Throwable) {
+            runCatching { cr.delete(uri, null, null) }
+            throw e
+        }
+    }
+
+    /** 저장하지 않고 나가기: 찍은 임시 사진을 지우고 화면을 비움 */
+    fun discardAndExit(then: () -> Unit) { resetForNext(); then() }
 
     override fun onCleared() { runCatching { recognizer.close() } }
 }

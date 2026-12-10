@@ -126,7 +126,20 @@ fun LabelPhotoScreen(onBack: () -> Unit, vm: LabelPhotoViewModel = viewModel()) 
     }
     val productUri = product?.let { android.net.Uri.fromFile(it) } ?: picked
 
-    Scaffold(topBar = { BackTopBar("각인 사진 정리", onBack) }) { pad ->
+    // 나가기: 이 앱에서 찍은 사진이 있으면 갤러리 저장 여부를 묻고, 나간 뒤에는 화면을 비움(다시 들어오면 빈 상태)
+    var exitAsk by remember { mutableStateOf<List<LabelPhotoViewModel.ExitPhoto>?>(null) }
+    val askPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        val photos = exitAsk.orEmpty()
+        exitAsk = null
+        if (ok) vm.saveToGalleryAndExit(photos, onBack) else vm.message.value = "저장 권한이 없어 갤러리에 저장하지 못했습니다."
+    }
+    val exit: () -> Unit = {
+        val photos = vm.exitPhotos()
+        if (photos.isEmpty()) vm.discardAndExit(onBack) else exitAsk = photos
+    }
+    androidx.activity.compose.BackHandler(enabled = busy == null) { exit() }
+
+    Scaffold(topBar = { BackTopBar("각인 사진 정리", exit) }) { pad ->
         Column(
             Modifier.fillMaxSize().padding(pad).verticalScroll(rememberScrollState()).padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -278,6 +291,46 @@ fun LabelPhotoScreen(onBack: () -> Unit, vm: LabelPhotoViewModel = viewModel()) 
     }
     BusyDialog(busy)
     MessageDialog("각인 사진 정리", msg) { vm.message.value = null }
+    exitAsk?.let { photos ->
+        var checked by remember(photos) { mutableStateOf(photos.map { true }) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { exitAsk = null },
+            title = { Text("사진을 갤러리에 저장할까요?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("이 화면에서 찍은 사진은 나가면 지워집니다. 저장할 사진을 고르세요.", style = MaterialTheme.typography.bodyMedium)
+                    photos.forEachIndexed { i, p ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { checked = checked.toMutableList().also { it[i] = !it[i] } }) {
+                            Checkbox(checked[i], { v -> checked = checked.toMutableList().also { it[i] = v } })
+                            Column {
+                                Text(p.label)
+                                Text(p.galleryName, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                    }
+                    Text("저장 위치: 갤러리 › 모두문서 폴더", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = checked.any { it }, onClick = {
+                    val sel = photos.filterIndexed { i, _ -> checked[i] }
+                    if (android.os.Build.VERSION.SDK_INT < 29 && androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        exitAsk = sel
+                        askPermission.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    } else {
+                        exitAsk = null
+                        vm.saveToGalleryAndExit(sel, onBack)
+                    }
+                }) { Text("저장하고 나가기") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { exitAsk = null }) { Text("취소") }
+                    TextButton(onClick = { exitAsk = null; vm.discardAndExit(onBack) }) { Text("저장 안 함") }
+                }
+            },
+        )
+    }
     val list = chars
     checking?.takeIf { list != null && it in list.indices }?.let { i ->
         CharCheckDialog(i, list!![i], crop, onPick = { vm.confirmChar(i, it); checking = null }, onDismiss = { checking = null })

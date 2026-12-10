@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
     <!-- 받은 새 버전 설치 화면 열기 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Android 9 이하에서 갤러리에 사진 저장 (10 이상은 권한 불필요) -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <!-- 카메라는 문서 스캐너(Google Play 서비스)가 자체적으로 처리하므로 앱 권한 불필요 -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
