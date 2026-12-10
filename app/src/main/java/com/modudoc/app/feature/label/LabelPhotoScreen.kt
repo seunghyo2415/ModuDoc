@@ -109,6 +109,8 @@ fun LabelPhotoScreen(onBack: () -> Unit, vm: LabelPhotoViewModel = viewModel()) 
     val takeProduct = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { vm.onProductCaptured(it) }
     val takeOcr = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { vm.onOcrCaptured(it) }
     val pickProduct = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::onProductPicked) }
+    // ② 글자 읽기용 사진을 갤러리에서 고르기 (이 사진은 읽기만 하고 저장·삭제하지 않음)
+    val pickOcr = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { u -> vm.recognizePhoto(u) } }
     var saveAfterFolder by remember { mutableStateOf(false) }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u ->
         if (u != null) { vm.setFolder(u); if (saveAfterFolder) vm.save {} }
@@ -163,9 +165,12 @@ fun LabelPhotoScreen(onBack: () -> Unit, vm: LabelPhotoViewModel = viewModel()) 
                     Button(onClick = { launchCamera { takeOcr.launch(vm.newCaptureTarget("ocr").second) } }, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Default.CameraAlt, null, Modifier.size(18.dp)); Text(" 모니터 찍기")
                     }
-                    OutlinedButton(onClick = vm::recognizeProduct, enabled = productUri != null, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Default.TextFields, null, Modifier.size(18.dp)); Text(" ①사진에서")
+                    OutlinedButton(onClick = { pickOcr.launch(arrayOf("image/*")) }, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Default.PhotoLibrary, null, Modifier.size(18.dp)); Text(" 갤러리")
                     }
+                }
+                TextButton(onClick = vm::recognizeProduct, enabled = productUri != null) {
+                    Icon(Icons.Default.TextFields, null, Modifier.size(18.dp)); Text(" ① 사진에서 바로 글자 읽기")
                 }
                 bmp?.let { b ->
                     Text(
