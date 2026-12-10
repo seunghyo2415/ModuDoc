@@ -1,5 +1,9 @@
 package com.modudoc.app.feature.label
 
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.toArgb
 import android.graphics.Bitmap
 import android.graphics.RectF
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -105,7 +109,7 @@ fun LabelPhotoScreen(onBack: () -> Unit, vm: LabelPhotoViewModel = viewModel()) 
     val confirmed by vm.confirmed.collectAsState()
     val readCount by vm.readCount.collectAsState()
     val crop by vm.cropPreview.collectAsState()
-    val centers by vm.charCenters.collectAsState()
+    val charBoxes by vm.charBoxes.collectAsState()
     val template by vm.template.collectAsState()
     val datePattern by vm.datePattern.collectAsState()
     var showFormat by remember { mutableStateOf(false) }
@@ -234,7 +238,7 @@ fun LabelPhotoScreen(onBack: () -> Unit, vm: LabelPhotoViewModel = viewModel()) 
                 }
                 crop?.let { c ->
                     Text("사진 ↕ 인식한 글자 (위아래로 비교)", style = MaterialTheme.typography.labelMedium)
-                    CompareStrip(c, chars, code, centers, confirmed) { checking = it }
+                    CompareStrip(c, chars, code, charBoxes, confirmed) { checking = it }
                 }
                 if (crop == null) chars?.let { list -> CharStrip(list, confirmed) { checking = it } }
                 OutlinedTextField(
@@ -340,46 +344,80 @@ fun LabelPhotoScreen(onBack: () -> Unit, vm: LabelPhotoViewModel = viewModel()) 
 }
 
 /**
- * 확대 사진 바로 밑에 인식한 글자를 한 줄로, 사진 속 글자와 같은 가로 위치에 놓아 위아래로 바로 비교.
- * 빨강 = 확인 필요, 초록 = 확인함. 글자를 누르면 확인 창. (직접 고친 경우엔 고르게 펼쳐서 표시)
+ * 확대 사진 바로 밑에, 같은 크기의 칸에 인식한 글자를 사진 속 글자와 같은 자리·같은 크기로 그려
+ * 위아래로 겹쳐 보듯 비교. 빨강 = 확인 필요, 초록 = 확인함. 글자를 누르면 확인 창.
+ * (직접 고쳐서 글자 수가 달라지면 사진 속 글자 높이로 고르게 펼쳐 표시)
  */
 @Composable
 internal fun CompareStrip(
-    crop: Bitmap, list: List<com.modudoc.core.label.VotedChar>?, code: String, centers: List<Float>?,
+    crop: Bitmap, list: List<com.modudoc.core.label.VotedChar>?, code: String, boxes: List<android.graphics.RectF>?,
     confirmed: Set<Int>, onClick: (Int) -> Unit,
 ) {
     val aspect = (crop.width.toFloat() / crop.height).coerceIn(1.5f, 12f)
     val shown: List<Char> = list?.map { it.ch } ?: code.toList()
+    // 글자 칸: 사진에서 찾은 위치 그대로. 높이·기준선은 전체 글자의 중간값으로 맞춰 들쭉날쭉하지 않게
+    val cells: List<android.graphics.RectF> = remember(shown, boxes) {
+        val n = shown.size.coerceAtLeast(1)
+        val good = boxes?.takeIf { it.size == shown.size }
+        val top = good?.map { it.top }?.sorted()?.get(good.size / 2) ?: 0.3f
+        val bottom = good?.map { it.bottom }?.sorted()?.get(good.size / 2) ?: 0.7f
+        if (good != null) good.map { android.graphics.RectF(it.left, top, it.right, bottom) }
+        else {
+            val l0 = 0.06f; val span = 0.88f
+            List(shown.size) { i -> android.graphics.RectF(l0 + span * i / n + 0.004f, top, l0 + span * (i + 1) / n - 0.004f, bottom) }
+        }
+    }
+    val warnBg = Color(0xFFFFCDD2).toArgb(); val warnFg = Color(0xFFC62828).toArgb()
+    val okLine = Color(0xFF34A853).toArgb(); val ink = Color(0xFF1A1A1A).toArgb()
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Color.White)) {
         androidx.compose.foundation.Image(
             crop.asImageBitmap(), contentDescription = "선택한 각인 부분", contentScale = ContentScale.FillBounds,
             modifier = Modifier.fillMaxWidth().aspectRatio(aspect),
         )
-        BoxWithConstraints(Modifier.fillMaxWidth().height(46.dp).background(Color(0xFFF3F4F6))) {
-            val w = maxWidth
-            val n = shown.size.coerceAtLeast(1)
-            // 사진 속 글자 위치가 있으면 그대로, 없으면 글자가 있는 범위(여백 제외)에 고르게
-            val xs: List<Float> = centers?.takeIf { it.size == shown.size }
-                ?: List(n) { i -> 0.08f + 0.84f * (i + 0.5f) / n }
-            val gap = if (xs.size > 1) xs.zipWithNext { a, b -> b - a }.filter { it > 0 }.minOrNull() ?: (0.84f / n) else 0.84f
-            val cellW = w * gap.coerceIn(0.02f, 0.2f)
-            val fontSp = (cellW.value * 0.95f).coerceIn(9f, 26f)
-            shown.forEachIndexed { i, ch ->
-                val vc = list?.getOrNull(i)
-                val warn = vc != null && vc.needsCheck && i !in confirmed
-                val ok = i in confirmed
-                Box(
-                    Modifier.offset(x = w * xs[i] - cellW / 2).width(cellW).fillMaxHeight()
-                        .background(if (warn) Color(0xFFFFCDD2) else Color.Transparent)
-                        .then(if (ok) Modifier.border(1.5.dp, Color(0xFF34A853)) else Modifier)
-                        .then(if (list != null) Modifier.clickable { onClick(i) } else Modifier),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        ch.toString(), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
-                        fontSize = fontSp.sp, maxLines = 1, softWrap = false,
-                        color = if (warn) Color(0xFFC62828) else Color(0xFF111111),
-                    )
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color(0xFFB0B0B0)))
+        androidx.compose.foundation.Canvas(
+            Modifier.fillMaxWidth().aspectRatio(aspect).background(Color(0xFFF1F1F1))
+                .then(if (list != null) Modifier.pointerInput(cells) {
+                    detectTapGestures { p ->
+                        val fx = p.x / size.width
+                        val i = cells.indices.minByOrNull { kotlin.math.abs(cells[it].centerX() - fx) }
+                        if (i != null) onClick(i)
+                    }
+                } else Modifier),
+        ) {
+            val w = size.width; val h = size.height
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
+            }
+            val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            val tb = android.graphics.Rect()
+            drawIntoCanvas { cv ->
+                val nc = cv.nativeCanvas
+                shown.forEachIndexed { i, ch ->
+                    val r = cells.getOrNull(i) ?: return@forEachIndexed
+                    val l = r.left * w; val rt = r.right * w; val t = r.top * h; val b = r.bottom * h
+                    val vc = list?.getOrNull(i)
+                    val warn = vc != null && vc.needsCheck && i !in confirmed
+                    val ok = i in confirmed
+                    if (warn) { fill.style = android.graphics.Paint.Style.FILL; fill.color = warnBg; nc.drawRect(l - 2f, t - 6f, rt + 2f, b + 6f, fill) }
+                    // 글자 모양의 실제 높이·너비를 사진 속 글자 칸에 꼭 맞게
+                    val s = ch.toString()
+                    paint.textSize = 100f; paint.textScaleX = 1f
+                    paint.getTextBounds(s, 0, 1, tb)
+                    val gh = tb.height().coerceAtLeast(1); val gw = tb.width().coerceAtLeast(1)
+                    val size = 100f * (b - t) / gh
+                    paint.textSize = size
+                    val k = size / 100f
+                    paint.textScaleX = ((rt - l) / (gw * k)).coerceIn(0.5f, 1.6f)
+                    val drawnW = gw * k * paint.textScaleX
+                    val x = (l + rt) / 2f - drawnW / 2f - tb.left * k * paint.textScaleX
+                    val y = b - tb.bottom * k
+                    paint.color = if (warn) warnFg else ink
+                    nc.drawText(s, x, y, paint)
+                    if (ok) {
+                        fill.style = android.graphics.Paint.Style.STROKE; fill.strokeWidth = 3f; fill.color = okLine
+                        nc.drawRect(l - 2f, t - 6f, rt + 2f, b + 6f, fill)
+                    }
                 }
             }
         }

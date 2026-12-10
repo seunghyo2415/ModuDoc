@@ -69,7 +69,8 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
     val readCount = MutableStateFlow(0)
     val cropPreview = MutableStateFlow<Bitmap?>(null)
     /** 확대 사진 속 각 글자의 가로 위치(0~1). 사진 바로 밑에 같은 위치로 글자를 늘어놓아 한눈에 비교하기 위함 */
-    val charCenters = MutableStateFlow<List<Float>?>(null)
+    /** 확대 사진 속 글자별 위치 (0~1 비율, 왼·위·오른·아래). 사진 밑 비교 줄에 같은 자리·같은 크기로 그리는 데 사용 */
+    val charBoxes = MutableStateFlow<List<RectF>?>(null)
     /** 점검용: 마지막으로 여러 번 읽은 결과 (방법별 글자·확신도) */
     @Volatile var lastReads: List<String> = emptyList()
     val template = MutableStateFlow(prefs.getString("template", LabelName.DEFAULT_TEMPLATE) ?: LabelName.DEFAULT_TEMPLATE)
@@ -247,7 +248,7 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
             val reads = ArrayList<List<ReadChar>>()
             val diag = ArrayList<String>()
             var step = 0
-            var previewCenters: List<Float>? = null
+            var previewBoxes: List<RectF>? = null
             val lineH = if (singleLine || quad != null) quadHeight(q) else estimateLineHeight(box)
             val lineCount = if (singleLine) 1f else (quadHeight(q) / lineH.coerceAtLeast(1f)).coerceAtLeast(1f)
             for (v in variants) {
@@ -255,9 +256,11 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
                 if (v.height == 100f && v.look == Look.NORMAL) cropPreview.value = crop
                 for (m in models) {
                     val t = m.process(InputImage.fromBitmap(crop, 0)).awaitResult()
-                    val centers = ArrayList<Float>()
-                    reads += toRead(t, crop.height / 2f, singleLine, centers)
-                    if (v.height == 100f && v.look == Look.NORMAL) previewCenters = centers.map { it / crop.width }
+                    val boxes = ArrayList<RectF>()
+                    reads += toRead(t, crop.height / 2f, singleLine, boxes)
+                    if (v.height == 100f && v.look == Look.NORMAL) previewBoxes = boxes.map {
+                        RectF(it.left / crop.width, it.top / crop.height, it.right / crop.width, it.bottom / crop.height)
+                    }
                     diag += "${v.look}/${v.height.toInt()}/${"kor"}: " + reads.last().joinToString("") { "${it.ch}" } + " min=" + (reads.last().minOfOrNull { it.conf } ?: -1f)
                     step++
                     busy.value = Busy("여러 번 읽어 확인하는 중… ($step/${variants.size * models.size})", step / (variants.size * models.size).toFloat())
@@ -271,7 +274,7 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
             }
             readCount.value = reads.count { it.isNotEmpty() }
             confirmed.value = emptySet()
-            charCenters.value = previewCenters?.takeIf { it.size == voted.size && it.all { c -> c in 0f..1f } }
+            charBoxes.value = previewBoxes?.takeIf { b -> b.size == voted.size && b.all { it.left >= -0.01f && it.right <= 1.01f && it.width() > 0f && it.height() > 0f } }
             chars.value = voted
             setCode(Consensus.text(voted), fromRecognition = true)
         } catch (e: Throwable) {
@@ -283,7 +286,7 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
         lines.value.filter { RectF.intersects(it.box, region) }.map { it.box.height() }.maxOrNull() ?: region.height()
 
     /** 인식 결과 → 글자 목록. singleLine 이면 가운데에 가장 가까운 한 줄만 사용 */
-    private fun toRead(t: Text, centerY: Float, singleLine: Boolean, centers: MutableList<Float>? = null): List<ReadChar> {
+    private fun toRead(t: Text, centerY: Float, singleLine: Boolean, boxes: MutableList<RectF>? = null): List<ReadChar> {
         val all = t.textBlocks.flatMap { it.lines }.filter { it.boundingBox != null }
         val chosen = if (singleLine) listOfNotNull(all.filter { LabelName.clean(it.text, onlyAlnum.value).isNotEmpty() }
             .minByOrNull { kotlin.math.abs(it.boundingBox!!.exactCenterY() - centerY) })
@@ -296,14 +299,18 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
             for ((idx, off) in pick) {
                 val el = els[idx]
                 // 글자별 확신도: 기호(symbol) 단위 정보가 있으면 사용
-                val raw = ArrayList<Triple<Char, Float, Float>>() // 글자, 확신도, 가로 중심(px)
+                val raw = ArrayList<Triple<Char, Float, RectF>>() // 글자, 확신도, 글자 칸(px)
                 val syms = el.symbols
-                if (syms.isNotEmpty()) syms.forEach { sy -> val cx = sy.boundingBox?.exactCenterX() ?: -1f; sy.text.forEach { c -> raw += Triple(c, sy.confidence, cx) } }
+                if (syms.isNotEmpty()) syms.forEach { sy -> val b = sy.boundingBox?.let { RectF(it) } ?: RectF(-1f, -1f, -1f, -1f); sy.text.forEach { c -> raw += Triple(c, sy.confidence, b) } }
                 else {
                     val b = el.boundingBox
-                    el.text.forEachIndexed { i, c -> raw += Triple(c, el.confidence, if (b == null) -1f else b.left + b.width() * (i + 0.5f) / el.text.length) }
+                    el.text.forEachIndexed { i, c ->
+                        raw += Triple(c, el.confidence, if (b == null) RectF(-1f, -1f, -1f, -1f) else RectF(
+                            b.left + b.width() * i / el.text.length.toFloat(), b.top.toFloat(),
+                            b.left + b.width() * (i + 1f) / el.text.length, b.bottom.toFloat()))
+                    }
                 }
-                raw.drop(off).forEach { (c, conf, cx) -> if (add(out, c, conf)) centers?.add(cx) }
+                raw.drop(off).forEach { (c, conf, b) -> if (add(out, c, conf)) boxes?.add(b) }
             }
         }
         return out
@@ -498,7 +505,7 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
         chars.value = null
         confirmed.value = emptySet()
         cropPreview.value = null
-        charCenters.value = null
+        charBoxes.value = null
         prefs.getString("ocrShot", null)?.let { File(it).delete() }
         prefs.edit().remove("product").remove("picked").remove("ocrShot").remove("code").apply()
         code.value = ""

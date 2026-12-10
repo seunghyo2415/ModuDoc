@@ -33,7 +33,7 @@ class OcrSelfTestActivity : androidx.activity.ComponentActivity() {
         super.onCreate(savedInstanceState)
         CoroutineScope(Dispatchers.Main).launch {
             var ok = true
-            val shots = ArrayList<Triple<String, Bitmap, Pair<List<com.modudoc.core.label.VotedChar>?, List<Float>?>>>()
+            val shots = ArrayList<Triple<String, Bitmap, Pair<List<com.modudoc.core.label.VotedChar>?, List<android.graphics.RectF>?>>>()
             for ((name, bmp, expect) in listOf(
                 Triple("light", screen(false), "KM8RMESA6VU186329"), Triple("dark", screen(true), "KM8RLES27VU167333"),
                 Triple("tilted", skew(screen(false), side = false), "KM8RMESA6VU186329"),
@@ -53,8 +53,8 @@ class OcrSelfTestActivity : androidx.activity.ComponentActivity() {
                     vm.chars.value?.forEachIndexed { i, c -> if (c.needsCheck) log("$name FLAG #${i + 1} '${c.ch}' votes=${c.votes}/${c.total} minConf=${c.minConf} alts=${c.alternatives}") }
                     if (code != expect) ok = false
                     // 화면 확인용: 확대 사진 + 바로 아래 글자 줄을 실제 앱 부품으로 그려 둠 (CI 가 화면을 캡처)
-                    val c = vm.cropPreview.value; val ch = vm.chars.value; val ce = vm.charCenters.value
-                    log("$name CENTERS ${ce?.joinToString(",") { "%.3f".format(it) }}")
+                    val c = vm.cropPreview.value; val ch = vm.chars.value; val ce = vm.charBoxes.value
+                    log("$name BOXES ${ce?.size} ${ce?.joinToString(",") { "%.2f-%.2f".format(it.left, it.right) }}")
                     if (c != null) shots += Triple(name, c, ch to ce)
                     log("$name PIPELINE code=$code expect=$expect match=${code == expect} unchecked=${vm.uncheckedCount()} reads=${vm.readCount.value} message=${vm.message.value}")
                     if (vm.message.value?.contains("못했습니다") == true || vm.message.value?.contains("실패") == true) ok = false

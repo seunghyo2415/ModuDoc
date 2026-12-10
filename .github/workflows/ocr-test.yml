@@ -44,6 +44,7 @@ jobs:
             adb shell am start -n com.modudoc.app/com.modudoc.app.qa.OcrSelfTestActivity
             for i in $(seq 1 90); do adb logcat -d -s MODUDOC_SELFTEST:* | grep -q RESULT && break; sleep 4; done
             sleep 3; adb exec-out screencap -p > selftest-screen.png || true
+            echo "SHOT-BEGIN"; base64 -w 4000 selftest-screen.png || true; echo "SHOT-END"
             adb logcat -d -s MODUDOC_SELFTEST:* AndroidRuntime:E > selftest.txt || true
             cat selftest.txt
             grep -q "RESULT PASS" selftest.txt
