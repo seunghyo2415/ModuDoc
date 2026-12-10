@@ -43,6 +43,7 @@ jobs:
             adb logcat -c
             adb shell am start -n com.modudoc.app/com.modudoc.app.qa.OcrSelfTestActivity
             for i in $(seq 1 90); do adb logcat -d -s MODUDOC_SELFTEST:* | grep -q RESULT && break; sleep 4; done
+            sleep 3; adb exec-out screencap -p > selftest-screen.png || true
             adb logcat -d -s MODUDOC_SELFTEST:* AndroidRuntime:E > selftest.txt || true
             cat selftest.txt
             grep -q "RESULT PASS" selftest.txt
@@ -51,4 +52,6 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ocr-selftest
-          path: selftest.txt
+          path: |
+            selftest.txt
+            selftest-screen.png

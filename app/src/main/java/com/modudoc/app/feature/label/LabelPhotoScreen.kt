@@ -14,6 +14,10 @@ import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -101,6 +105,7 @@ fun LabelPhotoScreen(onBack: () -> Unit, vm: LabelPhotoViewModel = viewModel()) 
     val confirmed by vm.confirmed.collectAsState()
     val readCount by vm.readCount.collectAsState()
     val crop by vm.cropPreview.collectAsState()
+    val centers by vm.charCenters.collectAsState()
     val template by vm.template.collectAsState()
     val datePattern by vm.datePattern.collectAsState()
     var showFormat by remember { mutableStateOf(false) }
@@ -218,23 +223,20 @@ fun LabelPhotoScreen(onBack: () -> Unit, vm: LabelPhotoViewModel = viewModel()) 
                         }
                     }
                 }
-                crop?.let { c ->
-                    Text("선택한 부분 (확대)", style = MaterialTheme.typography.labelMedium)
-                    androidx.compose.foundation.Image(
-                        c.asImageBitmap(), contentDescription = "선택한 각인 부분", contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().height(90.dp).clip(RoundedCornerShape(6.dp)).background(Color.White),
-                    )
-                }
                 chars?.let { list ->
                     val unchecked = list.withIndex().count { (i, c) -> c.needsCheck && i !in confirmed }
                     Text(
-                        if (unchecked == 0) "✔ ${readCount}번 읽어 모든 글자가 똑같이 읽혔거나 확인을 마쳤습니다. 그래도 위 사진과 한 번 더 비교해 주세요."
-                        else "⚠ 확인이 필요한 글자 ${unchecked}개 (빨간색). 눌러서 위 사진과 비교해 맞는 글자를 고르세요.",
+                        if (unchecked == 0) "✔ ${readCount}번 읽어 모든 글자가 똑같이 읽혔거나 확인을 마쳤습니다. 그래도 사진과 바로 아래 글자를 한 번 더 비교해 주세요."
+                        else "⚠ 확인이 필요한 글자 ${unchecked}개 (빨간색). 눌러서 사진과 비교해 맞는 글자를 고르세요.",
                         color = if (unchecked == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold,
                     )
-                    CharStrip(list, confirmed) { checking = it }
                 }
+                crop?.let { c ->
+                    Text("사진 ↕ 인식한 글자 (위아래로 비교)", style = MaterialTheme.typography.labelMedium)
+                    CompareStrip(c, chars, code, centers, confirmed) { checking = it }
+                }
+                if (crop == null) chars?.let { list -> CharStrip(list, confirmed) { checking = it } }
                 OutlinedTextField(
                     value = code, onValueChange = { vm.setCode(it.uppercase()) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                     label = { Text("각인 문자 (직접 고칠 수 있음)") },
@@ -334,6 +336,53 @@ fun LabelPhotoScreen(onBack: () -> Unit, vm: LabelPhotoViewModel = viewModel()) 
     val list = chars
     checking?.takeIf { list != null && it in list.indices }?.let { i ->
         CharCheckDialog(i, list!![i], crop, onPick = { vm.confirmChar(i, it); checking = null }, onDismiss = { checking = null })
+    }
+}
+
+/**
+ * 확대 사진 바로 밑에 인식한 글자를 한 줄로, 사진 속 글자와 같은 가로 위치에 놓아 위아래로 바로 비교.
+ * 빨강 = 확인 필요, 초록 = 확인함. 글자를 누르면 확인 창. (직접 고친 경우엔 고르게 펼쳐서 표시)
+ */
+@Composable
+internal fun CompareStrip(
+    crop: Bitmap, list: List<com.modudoc.core.label.VotedChar>?, code: String, centers: List<Float>?,
+    confirmed: Set<Int>, onClick: (Int) -> Unit,
+) {
+    val aspect = (crop.width.toFloat() / crop.height).coerceIn(1.5f, 12f)
+    val shown: List<Char> = list?.map { it.ch } ?: code.toList()
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).background(Color.White)) {
+        androidx.compose.foundation.Image(
+            crop.asImageBitmap(), contentDescription = "선택한 각인 부분", contentScale = ContentScale.FillBounds,
+            modifier = Modifier.fillMaxWidth().aspectRatio(aspect),
+        )
+        BoxWithConstraints(Modifier.fillMaxWidth().height(46.dp).background(Color(0xFFF3F4F6))) {
+            val w = maxWidth
+            val n = shown.size.coerceAtLeast(1)
+            // 사진 속 글자 위치가 있으면 그대로, 없으면 글자가 있는 범위(여백 제외)에 고르게
+            val xs: List<Float> = centers?.takeIf { it.size == shown.size }
+                ?: List(n) { i -> 0.08f + 0.84f * (i + 0.5f) / n }
+            val gap = if (xs.size > 1) xs.zipWithNext { a, b -> b - a }.filter { it > 0 }.minOrNull() ?: (0.84f / n) else 0.84f
+            val cellW = w * gap.coerceIn(0.02f, 0.2f)
+            val fontSp = (cellW.value * 0.95f).coerceIn(9f, 26f)
+            shown.forEachIndexed { i, ch ->
+                val vc = list?.getOrNull(i)
+                val warn = vc != null && vc.needsCheck && i !in confirmed
+                val ok = i in confirmed
+                Box(
+                    Modifier.offset(x = w * xs[i] - cellW / 2).width(cellW).fillMaxHeight()
+                        .background(if (warn) Color(0xFFFFCDD2) else Color.Transparent)
+                        .then(if (ok) Modifier.border(1.5.dp, Color(0xFF34A853)) else Modifier)
+                        .then(if (list != null) Modifier.clickable { onClick(i) } else Modifier),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        ch.toString(), fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
+                        fontSize = fontSp.sp, maxLines = 1, softWrap = false,
+                        color = if (warn) Color(0xFFC62828) else Color(0xFF111111),
+                    )
+                }
+            }
+        }
     }
 }
 

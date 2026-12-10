@@ -1,6 +1,5 @@
 package com.modudoc.app.qa
 
-import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -9,6 +8,9 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
@@ -24,13 +26,14 @@ import java.io.File
  * 글자 인식 자체 점검 (qa 빌드 전용). 실제 사진 대신 앱이 직접 그린 "모니터 화면 비슷한 이미지"를 사용.
  * 결과는 logcat 태그 MODUDOC_SELFTEST 로 출력.
  */
-class OcrSelfTestActivity : Activity() {
+class OcrSelfTestActivity : androidx.activity.ComponentActivity() {
     private fun log(s: String) = Log.i("MODUDOC_SELFTEST", s)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CoroutineScope(Dispatchers.Main).launch {
             var ok = true
+            val shots = ArrayList<Triple<String, Bitmap, Pair<List<com.modudoc.core.label.VotedChar>?, List<Float>?>>>()
             for ((name, bmp, expect) in listOf(
                 Triple("light", screen(false), "KM8RMESA6VU186329"), Triple("dark", screen(true), "KM8RLES27VU167333"),
                 Triple("tilted", skew(screen(false), side = false), "KM8RMESA6VU186329"),
@@ -49,12 +52,29 @@ class OcrSelfTestActivity : Activity() {
                     vm.lastReads.forEach { log("$name READ $it") }
                     vm.chars.value?.forEachIndexed { i, c -> if (c.needsCheck) log("$name FLAG #${i + 1} '${c.ch}' votes=${c.votes}/${c.total} minConf=${c.minConf} alts=${c.alternatives}") }
                     if (code != expect) ok = false
+                    // 화면 확인용: 확대 사진 + 바로 아래 글자 줄을 실제 앱 부품으로 그려 둠 (CI 가 화면을 캡처)
+                    val c = vm.cropPreview.value; val ch = vm.chars.value; val ce = vm.charCenters.value
+                    log("$name CENTERS ${ce?.joinToString(",") { "%.3f".format(it) }}")
+                    if (c != null) shots += Triple(name, c, ch to ce)
                     log("$name PIPELINE code=$code expect=$expect match=${code == expect} unchecked=${vm.uncheckedCount()} reads=${vm.readCount.value} message=${vm.message.value}")
                     if (vm.message.value?.contains("못했습니다") == true || vm.message.value?.contains("실패") == true) ok = false
                 } catch (e: Throwable) {
                     ok = false
                     log("$name ERROR ${e.javaClass.name}: ${e.message}")
                     Log.e("MODUDOC_SELFTEST", "trace", e)
+                }
+            }
+            setContent {
+                androidx.compose.material3.MaterialTheme {
+                    androidx.compose.foundation.layout.Column(
+                        androidx.compose.ui.Modifier.padding(12.dp),
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                    ) {
+                        shots.forEach { (n, bmp2, cc) ->
+                            androidx.compose.material3.Text(n)
+                            com.modudoc.app.feature.label.CompareStrip(bmp2, cc.first, "", cc.second, emptySet()) {}
+                        }
+                    }
                 }
             }
             log(if (ok) "RESULT PASS" else "RESULT FAIL")
