@@ -45,6 +45,8 @@ class OcrSelfTestActivity : Activity() {
                     while (vm.chars.value == null && vm.message.value == null && waited < 120_000) { delay(500); waited += 500 }
                     delay(500)
                     val code = vm.code.value
+                    vm.lastReads.forEach { log("$name READ $it") }
+                    vm.chars.value?.forEachIndexed { i, c -> if (c.needsCheck) log("$name FLAG #${i + 1} '${c.ch}' votes=${c.votes}/${c.total} minConf=${c.minConf} alts=${c.alternatives}") }
                     log("$name PIPELINE code=$code expect=$expect match=${code == expect} unchecked=${vm.uncheckedCount()} reads=${vm.readCount.value} message=${vm.message.value}")
                     if (vm.message.value?.contains("못했습니다") == true || vm.message.value?.contains("실패") == true) ok = false
                 } catch (e: Throwable) {

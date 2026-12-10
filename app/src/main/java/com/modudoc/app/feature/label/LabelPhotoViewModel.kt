@@ -67,6 +67,8 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
     val confirmed = MutableStateFlow<Set<Int>>(emptySet())
     val readCount = MutableStateFlow(0)
     val cropPreview = MutableStateFlow<Bitmap?>(null)
+    /** 점검용: 마지막으로 여러 번 읽은 결과 (방법별 글자·확신도) */
+    @Volatile var lastReads: List<String> = emptyList()
     val template = MutableStateFlow(prefs.getString("template", LabelName.DEFAULT_TEMPLATE) ?: LabelName.DEFAULT_TEMPLATE)
     val datePattern = MutableStateFlow(prefs.getString("datePattern", LabelName.DEFAULT_DATE_PATTERN) ?: LabelName.DEFAULT_DATE_PATTERN)
     val folder = MutableStateFlow(prefs.getString("folder", null)?.let(Uri::parse))
@@ -193,6 +195,7 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
             )
             val models = listOf(recognizer, latin)
             val reads = ArrayList<List<ReadChar>>()
+            val diag = ArrayList<String>()
             var step = 0
             val lineH = if (singleLine) box.height() else estimateLineHeight(box)
             for (v in variants) {
@@ -201,10 +204,12 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
                 for (m in models) {
                     val t = m.process(InputImage.fromBitmap(crop, 0)).awaitResult()
                     reads += toRead(t, crop.height / 2f, singleLine)
+                    diag += "${v.look}/${v.height.toInt()}/${if (m === latin) "latin" else "kor"}: " + reads.last().joinToString("") { "${it.ch}" } + " min=" + (reads.last().minOfOrNull { it.conf } ?: -1f)
                     step++
                     busy.value = Busy("여러 번 읽어 확인하는 중… ($step/${variants.size * models.size})", step / (variants.size * models.size).toFloat())
                 }
             }
+            lastReads = diag
             val voted = Consensus.vote(reads)
             if (voted.isEmpty()) {
                 message.value = "선택한 부분에서 글자를 찾지 못했습니다. 영역을 조금 넓게 잡거나 더 가까이·밝게 다시 찍어 보세요."
