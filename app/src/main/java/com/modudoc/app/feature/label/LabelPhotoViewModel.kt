@@ -19,7 +19,6 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.modudoc.core.label.Consensus
 import com.modudoc.core.label.ReadChar
 import com.modudoc.core.label.VotedChar
@@ -55,7 +54,6 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("label_photo", Context.MODE_PRIVATE)
     private val workDir = File(app.cacheDir, "label").apply { mkdirs() }
     private val recognizer by lazy { TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build()) }
-    private val latin by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
 
     /** 저장할 제품 사진: 앱이 찍은 임시 파일 또는 사용자가 고른 사진 Uri */
     val productFile = MutableStateFlow<File?>(prefs.getString("product", null)?.let(::File)?.takeIf { it.exists() })
@@ -218,8 +216,8 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * 오타 방지 핵심: 선택한 부분을 잘라
-     *  - 확대 배율 3가지 + 대비 강화 + 색 반전(밝은 각인용) = 5가지 이미지로 만들고
-     *  - 서로 다른 인식 모델 2개(한글+영문 / 영문 전용)로 각각 읽어 총 10번 읽은 뒤
+     *  - 기울기·원근을 펴고, 확대 배율 3가지 + 물결무늬 제거 흐림 2가지 + 대비 강화 + 색 반전 = 7가지 이미지로 만들어
+     *  - 각각 읽은 뒤(총 7번)
      *  - 글자별로 투표한다. 한 번이라도 다르게 읽힌 글자, 확신도가 낮은 글자는 "확인 필요"로 표시.
      */
     private fun verify(box: RectF, singleLine: Boolean, quad: FloatArray? = null) = viewModelScope.launch {
@@ -240,10 +238,10 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val variants = listOf(
                 // 모니터 화면 사진용: 확대 2종 + 물결무늬(모아레) 제거용 흐림 + 대비 강화 + 반전(어두운 화면/밝은 글자)
-                Variant(60f, Look.NORMAL), Variant(100f, Look.NORMAL), Variant(80f, Look.SMOOTH),
-                Variant(80f, Look.CONTRAST), Variant(80f, Look.INVERT),
+                Variant(60f, Look.NORMAL), Variant(100f, Look.NORMAL), Variant(140f, Look.NORMAL), Variant(80f, Look.SMOOTH),
+                Variant(110f, Look.SMOOTH), Variant(80f, Look.CONTRAST), Variant(80f, Look.INVERT),
             )
-            val models = listOf(recognizer, latin)
+            val models = listOf(recognizer) // 한글 모델이 영문·숫자도 같은 엔진으로 읽으므로 1개로 충분 (대신 이미지 변형을 늘림)
             val reads = ArrayList<List<ReadChar>>()
             val diag = ArrayList<String>()
             var step = 0
@@ -255,7 +253,7 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
                 for (m in models) {
                     val t = m.process(InputImage.fromBitmap(crop, 0)).awaitResult()
                     reads += toRead(t, crop.height / 2f, singleLine)
-                    diag += "${v.look}/${v.height.toInt()}/${if (m === latin) "latin" else "kor"}: " + reads.last().joinToString("") { "${it.ch}" } + " min=" + (reads.last().minOfOrNull { it.conf } ?: -1f)
+                    diag += "${v.look}/${v.height.toInt()}/${"kor"}: " + reads.last().joinToString("") { "${it.ch}" } + " min=" + (reads.last().minOfOrNull { it.conf } ?: -1f)
                     step++
                     busy.value = Busy("여러 번 읽어 확인하는 중… ($step/${variants.size * models.size})", step / (variants.size * models.size).toFloat())
                 }
@@ -494,5 +492,5 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
         code.value = ""
     }
 
-    override fun onCleared() { runCatching { recognizer.close() }; runCatching { latin.close() } }
+    override fun onCleared() { runCatching { recognizer.close() } }
 }

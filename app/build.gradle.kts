@@ -101,7 +101,6 @@ dependencies {
     implementation(libs.reorderable)
     implementation(libs.pdfbox.android)
     implementation(libs.mlkit.text.korean)
-    implementation(libs.mlkit.text.latin) // 각인 문자 교차 확인용 (영문·숫자 전용 모델)
     implementation(libs.mlkit.document.scanner)
 
     debugImplementation(libs.androidx.compose.ui.tooling)

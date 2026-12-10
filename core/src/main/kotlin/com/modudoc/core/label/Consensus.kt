@@ -9,12 +9,15 @@ data class ReadChar(val ch: Char, val conf: Float = -1f)
  * @param alternatives 다르게 읽힌 글자들 (빠짐은 '∅')
  */
 data class VotedChar(val ch: Char, val votes: Int, val total: Int, val minConf: Float, val alternatives: Set<Char>) {
-    /** 확인이 필요한 글자: 읽을 때마다 결과가 달랐거나, 인식 확신도가 낮음 */
+    /**
+     * 확인이 필요한 글자: 읽을 때마다 결과가 달랐거나(빠짐 포함), 확신도가 아주 낮음.
+     * (ML Kit 의 글자별 확신도는 정확히 읽은 글자도 0.3~0.7 로 낮게 나오므로, 일치 여부를 우선으로 본다)
+     */
     val needsCheck: Boolean get() = votes < total || alternatives.isNotEmpty() || (minConf in 0f..LOW_CONF)
     /** 모양이 비슷해 헷갈리기 쉬운 글자 (0/O, 1/I, 8/B …) */
     val lookalike: Boolean get() = Consensus.lookalikes(ch).isNotEmpty()
 
-    companion object { const val LOW_CONF = 0.75f }
+    companion object { const val LOW_CONF = 0.15f }
 }
 
 /**

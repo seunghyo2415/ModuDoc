@@ -50,11 +50,17 @@ class LabelNameTest {
     }
 
     @Test fun consensusMissingAndLowConf() {
-        val v = Consensus.vote(listOf(r("ABC123"), r("ABC123"), r("ABC23"), listOf(ReadChar('A'), ReadChar('B'), ReadChar('C'), ReadChar('1'), ReadChar('2'), ReadChar('3', 0.4f))))
+        val v = Consensus.vote(listOf(r("ABC123"), r("ABC123"), r("ABC23"), listOf(ReadChar('A'), ReadChar('B'), ReadChar('C'), ReadChar('1'), ReadChar('2'), ReadChar('3', 0.1f))))
         assertEquals("ABC123", Consensus.text(v))
         assertTrue(v[3].needsCheck) // 한 번 빠짐
         assertTrue(v[5].needsCheck) // 확신도 낮음
         assertFalse(v[0].needsCheck)
+    }
+
+    @Test fun consensusUnanimousLowishConfidenceIsOk() {
+        // 모두 같은 결과면 확신도가 0.3~0.7 이어도 확인 필요 아님 (ML Kit 특성)
+        val v = Consensus.vote(List(7) { r("KM8RMESA6VU186329", 0.35f) })
+        assertFalse(v.any { it.needsCheck })
     }
 
     @Test fun codePart() {

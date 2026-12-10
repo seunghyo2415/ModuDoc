@@ -18,7 +18,6 @@ pdfboxAndroid = "2.0.27.0"
 hwplib = "1.1.11"
 mlkitTextKorean = "16.0.1"
 mlkitDocScanner = "16.0.0"
-mlkitTextLatin = "16.0.1"
 junit = "4.13.2"
 
 [libraries]
@@ -44,7 +43,6 @@ reorderable = { group = "sh.calvin.reorderable", name = "reorderable", version.r
 pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref = "pdfboxAndroid" }
 hwplib = { group = "kr.dogfoot", name = "hwplib", version.ref = "hwplib" }
 mlkit-text-korean = { group = "com.google.mlkit", name = "text-recognition-korean", version.ref = "mlkitTextKorean" }
-mlkit-text-latin = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextLatin" }
 mlkit-document-scanner = { group = "com.google.android.gms", name = "play-services-mlkit-document-scanner", version.ref = "mlkitDocScanner" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 

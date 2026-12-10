@@ -12,7 +12,6 @@ import android.util.Log
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.modudoc.app.feature.label.LabelPhotoViewModel
 import com.modudoc.app.feature.ocr.awaitResult
 import kotlinx.coroutines.CoroutineScope
@@ -40,8 +39,6 @@ class OcrSelfTestActivity : Activity() {
                 try {
                     val k = TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build()).process(InputImage.fromBitmap(bmp, 0)).awaitResult()
                     log("$name KOREAN: " + k.text.replace('\n', '|'))
-                    val l = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).process(InputImage.fromBitmap(bmp, 0)).awaitResult()
-                    log("$name LATIN: " + l.text.replace('\n', '|'))
                     val f = File(cacheDir, "selftest_$name.png").apply { outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) } }
                     val vm = LabelPhotoViewModel(application)
                     vm.recognizePhoto(Uri.fromFile(f))
@@ -51,6 +48,7 @@ class OcrSelfTestActivity : Activity() {
                     val code = vm.code.value
                     vm.lastReads.forEach { log("$name READ $it") }
                     vm.chars.value?.forEachIndexed { i, c -> if (c.needsCheck) log("$name FLAG #${i + 1} '${c.ch}' votes=${c.votes}/${c.total} minConf=${c.minConf} alts=${c.alternatives}") }
+                    if (code != expect) ok = false
                     log("$name PIPELINE code=$code expect=$expect match=${code == expect} unchecked=${vm.uncheckedCount()} reads=${vm.readCount.value} message=${vm.message.value}")
                     if (vm.message.value?.contains("못했습니다") == true || vm.message.value?.contains("실패") == true) ok = false
                 } catch (e: Throwable) {
