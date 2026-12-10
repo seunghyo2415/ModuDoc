@@ -23,8 +23,8 @@ android {
         applicationId = "com.modudoc.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5
-        versionName = "1.1.3"
+        versionCode = 6
+        versionName = "1.1.4"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // 휴대폰용 ABI 만 포함 (ML Kit OCR 네이티브 라이브러리 용량 절감). 에뮬레이터(x86_64)용이 필요하면 추가하세요.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
