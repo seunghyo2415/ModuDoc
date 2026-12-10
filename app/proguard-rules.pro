@@ -15,3 +15,11 @@
 
 # Kotlin coroutines
 -dontwarn kotlinx.coroutines.**
+
+# ML Kit(글자 인식·문서 스캔): 내부 부품 연결(Component Registrar)을 R8 최적화가 깨뜨리지 않도록 유지
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_** { *; }
+-keep class com.google.firebase.components.** { *; }
+-keep class com.google.android.datatransport.** { *; }
+-keep class com.google.android.odml.** { *; }
+-dontwarn com.google.mlkit.**

@@ -50,6 +50,13 @@ android {
             val rel = signingConfigs.getByName("release")
             if (rel.storeFile != null) signingConfig = rel
         }
+        // 품질 확인용: release 와 똑같이 축소·최적화한 빌드 + 자체 점검 화면(src/qa). 에뮬레이터(x86_64)에서도 실행 가능
+        create("qa") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            ndk { abiFilters += "x86_64" }
+        }
     }
 
     compileOptions {

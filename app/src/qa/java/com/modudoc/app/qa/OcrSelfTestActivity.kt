@@ -1,0 +1,83 @@
+package com.modudoc.app.qa
+
+import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Bundle
+import android.util.Log
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.modudoc.app.feature.label.LabelPhotoViewModel
+import com.modudoc.app.feature.ocr.awaitResult
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
+
+/**
+ * 글자 인식 자체 점검 (qa 빌드 전용). 실제 사진 대신 앱이 직접 그린 "모니터 화면 비슷한 이미지"를 사용.
+ * 결과는 logcat 태그 MODUDOC_SELFTEST 로 출력.
+ */
+class OcrSelfTestActivity : Activity() {
+    private fun log(s: String) = Log.i("MODUDOC_SELFTEST", s)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        CoroutineScope(Dispatchers.Main).launch {
+            var ok = true
+            for ((name, bmp, expect) in listOf(Triple("light", screen(false), "KM8RMESA6VU186329"), Triple("dark", screen(true), "KM8RLES27VU167333"))) {
+                try {
+                    val k = TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build()).process(InputImage.fromBitmap(bmp, 0)).awaitResult()
+                    log("$name KOREAN: " + k.text.replace('\n', '|'))
+                    val l = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).process(InputImage.fromBitmap(bmp, 0)).awaitResult()
+                    log("$name LATIN: " + l.text.replace('\n', '|'))
+                    val f = File(cacheDir, "selftest_$name.png").apply { outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+                    val vm = LabelPhotoViewModel(application)
+                    vm.recognizePhoto(Uri.fromFile(f))
+                    var waited = 0
+                    while (vm.chars.value == null && vm.message.value == null && waited < 120_000) { delay(500); waited += 500 }
+                    delay(500)
+                    val code = vm.code.value
+                    log("$name PIPELINE code=$code expect=$expect match=${code == expect} unchecked=${vm.uncheckedCount()} reads=${vm.readCount.value} message=${vm.message.value}")
+                    if (vm.message.value?.contains("못했습니다") == true || vm.message.value?.contains("실패") == true) ok = false
+                } catch (e: Throwable) {
+                    ok = false
+                    log("$name ERROR ${e.javaClass.name}: ${e.message}")
+                    Log.e("MODUDOC_SELFTEST", "trace", e)
+                }
+            }
+            log(if (ok) "RESULT PASS" else "RESULT FAIL")
+        }
+    }
+
+    /** 모니터 프로그램 화면 비슷한 이미지: 표 + 크게 표시된 코드, 약한 줄무늬(모아레 흉내) */
+    private fun screen(dark: Boolean): Bitmap {
+        val w = 1600; val h = 1000
+        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        c.drawColor(if (dark) Color.rgb(30, 34, 40) else Color.rgb(235, 238, 240))
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.SANS_SERIF; color = if (dark) Color.rgb(210, 220, 220) else Color.rgb(40, 40, 60) }
+        p.textSize = 30f
+        c.drawText("SEQ NO.      VIN NO.                    Car-type", 60f, 90f, p)
+        listOf("0031  KM8RLESA9VU186327  LX3H", "0032  KM8RH5SA9VU186328  LX3H", "0033  KM8RLES27VU167333  LX3").forEachIndexed { i, t -> c.drawText(t, 60f, 150f + i * 50, p) }
+        val band = Paint().apply { color = if (dark) Color.rgb(20, 60, 70) else Color.rgb(64, 200, 200) }
+        c.drawRect(0f, 420f, w.toFloat(), 560f, band)
+        p.textSize = 110f
+        p.color = if (dark) Color.rgb(230, 240, 240) else Color.rgb(20, 40, 110)
+        c.drawText(if (dark) "KM8RLES27VU167333" else "KM8RMESA6VU186329", 80f, 530f, p)
+        p.textSize = 30f
+        c.drawText("Date 2026-12-10 11:45:11  LX3H", 60f, 700f, p)
+        // 약한 줄무늬
+        val stripe = Paint().apply { color = Color.argb(28, 0, 0, 0); strokeWidth = 2f }
+        var y = 0f
+        while (y < h) { c.drawLine(0f, y, w.toFloat(), y + 40f, stripe); y += 7f }
+        return b
+    }
+}

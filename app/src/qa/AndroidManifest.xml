@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- 품질 확인 빌드 전용: 글자 인식 자체 점검 (정식 앱에는 포함되지 않음) -->
+        <activity android:name="com.modudoc.app.qa.OcrSelfTestActivity" android:exported="true" />
+    </application>
+</manifest>
