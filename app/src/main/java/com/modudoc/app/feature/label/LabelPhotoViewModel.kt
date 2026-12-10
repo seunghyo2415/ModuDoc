@@ -36,7 +36,10 @@ import java.io.File
 import java.time.LocalDate
 
 /** 인식된 한 줄: 화면에 상자로 표시하고, 누르면 이 줄의 글자가 선택된다 */
-data class OcrLine(val text: String, val box: RectF, val score: Int)
+data class OcrLine(val text: String, val box: RectF, val score: Int, val quad: FloatArray? = null) {
+    override fun equals(other: Any?) = other is OcrLine && other.text == text && other.box == box
+    override fun hashCode() = text.hashCode() * 31 + box.hashCode()
+}
 
 /** 저장 완료 기록 */
 data class SavedItem(val name: String, val movedOriginal: Boolean)
@@ -146,10 +149,16 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
             selectedBox.value = null
             chars.value = null
             cropPreview.value = null
-            val result = recognizer.process(InputImage.fromBitmap(bmp, 0)).awaitResult()
-            val found = result.textBlocks.flatMap { it.lines }.mapNotNull { l ->
-                val b = l.boundingBox ?: return@mapNotNull null
-                OcrLine(l.text, RectF(b), LabelName.score(LabelName.codePart(l.text)))
+            var (useBmp, found) = detectLines(bmp)
+            // 글자를 거의 못 찾았으면 사진을 90°/270°/180° 돌려서 다시 찾아 봄 (세워 찍기·거꾸로 찍기 보정)
+            if ((found.maxOfOrNull { it.score } ?: 0) < 12) {
+                for (deg in listOf(90f, 270f, 180f)) {
+                    val rot = withContext(Dispatchers.Default) { Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, android.graphics.Matrix().apply { postRotate(deg) }, true) }
+                    val (b2, f2) = detectLines(rot)
+                    if ((f2.maxOfOrNull { it.score } ?: 0) > (found.maxOfOrNull { it.score } ?: 0)) { useBmp = b2; found = f2 }
+                    if ((found.maxOfOrNull { it.score } ?: 0) >= 12) break
+                }
+                if (useBmp !== bmp) ocrBitmap.value = useBmp
             }
             lines.value = found
             if (found.isEmpty()) message.value = "글자를 찾지 못했습니다. 글자 부분을 손가락으로 드래그해 영역을 지정하거나, 더 가까이·밝게 다시 찍어 보세요."
@@ -157,18 +166,55 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
                 // 영문+숫자가 섞인 가장 그럴듯한 줄을 자동 선택 (다른 후보와 점수 차가 있을 때만)
                 val sorted = found.sortedByDescending { it.score }
                 val best = sorted.first()
-                if (best.score >= 12 && (sorted.size == 1 || best.score > sorted[1].score)) verify(best.box, singleLine = true)
+                if (best.score >= 12 && (sorted.size == 1 || best.score > sorted[1].score)) selectLine(best)
             }
         } catch (e: Throwable) {
             message.value = "사진을 읽지 못했습니다: ${e.message}"
         } finally { busy.value = null }
     }
 
-    /** 줄 탭: 그 줄을 여러 방법으로 다시 읽어 확인 */
-    fun selectLine(line: OcrLine) { verify(line.box, singleLine = true) }
+    /** 사진 전체에서 글자 줄 찾기. 각 줄의 네 모서리(기울기·원근 포함)도 함께 기억 */
+    private suspend fun detectLines(bmp: Bitmap): Pair<Bitmap, List<OcrLine>> {
+        val result = recognizer.process(InputImage.fromBitmap(bmp, 0)).awaitResult()
+        val found = result.textBlocks.flatMap { it.lines }.mapNotNull { l ->
+            val b = l.boundingBox ?: return@mapNotNull null
+            OcrLine(l.text, RectF(b), LabelName.score(LabelName.codePart(l.text)), lineQuad(l))
+        }
+        return bmp to found
+    }
 
-    /** 드래그한 영역(비트맵 좌표)만 여러 방법으로 다시 읽어 확인 */
-    fun recognizeRegion(rect: RectF) { verify(rect, singleLine = false) }
+    /**
+     * 줄의 네 모서리 [TL, TR, BR, BL]. 첫 단어의 왼쪽 변과 마지막 단어의 오른쪽 변을 쓰므로
+     * 옆에서 찍어 한쪽이 작게 보이는(사다리꼴) 경우와 기울어진 경우를 모두 담는다.
+     */
+    private fun lineQuad(l: Text.Line): FloatArray? {
+        val els = l.elements.filter { it.cornerPoints?.size == 4 }
+        if (els.isEmpty()) return l.cornerPoints?.takeIf { it.size == 4 }?.let { p -> floatArrayOf(p[0].x.toFloat(), p[0].y.toFloat(), p[1].x.toFloat(), p[1].y.toFloat(), p[2].x.toFloat(), p[2].y.toFloat(), p[3].x.toFloat(), p[3].y.toFloat()) }
+        // 줄 방향(왼→오) 기준으로 첫/마지막 단어
+        val lp = l.cornerPoints
+        val dx = if (lp != null && lp.size == 4) (lp[1].x - lp[0].x).toFloat() else 1f
+        val dy = if (lp != null && lp.size == 4) (lp[1].y - lp[0].y).toFloat() else 0f
+        fun along(e: Text.Element) = e.cornerPoints!!.let { (it[0].x + it[3].x) * dx + (it[0].y + it[3].y) * dy }
+        val first = els.minBy { along(it) }.cornerPoints!!
+        val last = els.maxBy { along(it) }.cornerPoints!!
+        return floatArrayOf(
+            first[0].x.toFloat(), first[0].y.toFloat(), last[1].x.toFloat(), last[1].y.toFloat(),
+            last[2].x.toFloat(), last[2].y.toFloat(), first[3].x.toFloat(), first[3].y.toFloat(),
+        )
+    }
+
+    /** 줄 탭: 그 줄을 반듯하게 펴서 여러 방법으로 다시 읽어 확인 */
+    fun selectLine(line: OcrLine) { verify(line.box, singleLine = true, quad = line.quad) }
+
+    /** 드래그한 영역(비트맵 좌표)만 여러 방법으로 다시 읽어 확인. 영역 안 줄들의 기울기로 반듯하게 폄 */
+    fun recognizeRegion(rect: RectF) {
+        val inside = lines.value.filter { rect.contains(it.box.centerX(), it.box.centerY()) && it.quad != null }.sortedBy { it.box.centerY() }
+        val quad = if (inside.isEmpty()) null else {
+            val top = inside.first().quad!!; val bot = inside.last().quad!!
+            floatArrayOf(top[0], top[1], top[2], top[3], bot[4], bot[5], bot[6], bot[7])
+        }
+        verify(rect, singleLine = false, quad = quad)
+    }
 
     /**
      * 오타 방지 핵심: 선택한 부분을 잘라
@@ -176,7 +222,7 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
      *  - 서로 다른 인식 모델 2개(한글+영문 / 영문 전용)로 각각 읽어 총 10번 읽은 뒤
      *  - 글자별로 투표한다. 한 번이라도 다르게 읽힌 글자, 확신도가 낮은 글자는 "확인 필요"로 표시.
      */
-    private fun verify(box: RectF, singleLine: Boolean) = viewModelScope.launch {
+    private fun verify(box: RectF, singleLine: Boolean, quad: FloatArray? = null) = viewModelScope.launch {
         val src = ocrBitmap.value ?: return@launch
         val padY = box.height() * (if (singleLine) 0.35f else 0.08f)
         val padX = box.height() * (if (singleLine) 0.3f else 0.05f)
@@ -185,6 +231,10 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
             (box.right + padX).toInt().coerceIn(1, src.width), (box.bottom + padY).toInt().coerceIn(1, src.height),
         )
         if (r.width() < 8 || r.height() < 8) return@launch
+        // 잘라낼 네 모서리: 줄 모서리(기울기·원근 보정) 또는 사각형
+        val q = quad ?: floatArrayOf(box.left, box.top, box.right, box.top, box.right, box.bottom, box.left, box.bottom)
+        val padYFrac = if (singleLine) 0.35f else 0.08f
+        val padXFrac = if (singleLine) 0.3f else 0.05f
         selectedBox.value = RectF(box)
         busy.value = Busy("여러 번 읽어 확인하는 중…", 0f)
         try {
@@ -197,9 +247,10 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
             val reads = ArrayList<List<ReadChar>>()
             val diag = ArrayList<String>()
             var step = 0
-            val lineH = if (singleLine) box.height() else estimateLineHeight(box)
+            val lineH = if (singleLine || quad != null) quadHeight(q) else estimateLineHeight(box)
+            val lineCount = if (singleLine) 1f else (quadHeight(q) / lineH.coerceAtLeast(1f)).coerceAtLeast(1f)
             for (v in variants) {
-                val crop = withContext(Dispatchers.Default) { cropForOcr(src, r, lineH, v) }
+                val crop = withContext(Dispatchers.Default) { warpForOcr(src, q, padXFrac, padYFrac, v.height * lineCount, v) }
                 if (v.height == 100f && v.look == Look.NORMAL) cropPreview.value = crop
                 for (m in models) {
                     val t = m.process(InputImage.fromBitmap(crop, 0)).awaitResult()
@@ -259,37 +310,74 @@ class LabelPhotoViewModel(app: Application) : AndroidViewModel(app) {
     private enum class Look { NORMAL, SMOOTH, CONTRAST, INVERT }
     private data class Variant(val height: Float, val look: Look)
 
-    /** 잘라낸 영역을 글자 높이가 [v.height]px 정도 되도록 확대(+흰 여백), 필요하면 흑백 대비 강화/반전 */
-    private fun cropForOcr(src: Bitmap, r: Rect, lineH: Float, v: Variant): Bitmap {
-        var s = (v.height / lineH.coerceAtLeast(4f)).coerceIn(0.3f, 6f)
-        if (r.width() * s > 3000) s = 3000f / r.width()
-        val pad = (v.height * 0.5f).toInt()
-        val out = Bitmap.createBitmap((r.width() * s).toInt().coerceAtLeast(1) + pad * 2, (r.height() * s).toInt().coerceAtLeast(1) + pad * 2, Bitmap.Config.ARGB_8888)
-        val c = Canvas(out)
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-        when (v.look) {
-            Look.NORMAL -> c.drawColor(android.graphics.Color.WHITE)
+    private fun quadHeight(q: FloatArray): Float =
+        maxOf(kotlin.math.hypot(q[6] - q[0], q[7] - q[1]), kotlin.math.hypot(q[4] - q[2], q[5] - q[3]))
+
+    private fun quadWidth(q: FloatArray): Float =
+        maxOf(kotlin.math.hypot(q[2] - q[0], q[3] - q[1]), kotlin.math.hypot(q[4] - q[6], q[5] - q[7]))
+
+    /**
+     * 네 모서리(q: TL,TR,BR,BL)로 둘러싼 부분을 반듯한 직사각형으로 펴서 잘라냄 (기울어짐·측면 촬영 원근 보정).
+     * 전체 높이가 [targetH]px 정도가 되도록 확대하고, 흰 여백을 둠. 필요하면 흐림/대비 강화/반전.
+     */
+    private fun warpForOcr(src: Bitmap, q: FloatArray, padXFrac: Float, padYFrac: Float, targetH: Float, v: Variant): Bitmap {
+        val tl = floatArrayOf(q[0], q[1]); val tr = floatArrayOf(q[2], q[3]); val br = floatArrayOf(q[4], q[5]); val bl = floatArrayOf(q[6], q[7])
+        val hL = kotlin.math.hypot(bl[0] - tl[0], bl[1] - tl[1]).coerceAtLeast(1f)
+        val hR = kotlin.math.hypot(br[0] - tr[0], br[1] - tr[1]).coerceAtLeast(1f)
+        val ux0 = (tr[0] - tl[0]) + (br[0] - bl[0]); val uy0 = (tr[1] - tl[1]) + (br[1] - bl[1])
+        val ul = kotlin.math.hypot(ux0, uy0).coerceAtLeast(1e-3f); val ux = ux0 / ul; val uy = uy0 / ul
+        val h = maxOf(hL, hR); val w = quadWidth(q)
+        val px = padXFrac * h
+        // 여백만큼 바깥으로 넓힌 네 모서리
+        val vLx = (bl[0] - tl[0]) / hL; val vLy = (bl[1] - tl[1]) / hL
+        val vRx = (br[0] - tr[0]) / hR; val vRy = (br[1] - tr[1]) / hR
+        val srcPts = floatArrayOf(
+            tl[0] - vLx * padYFrac * hL - ux * px, tl[1] - vLy * padYFrac * hL - uy * px,
+            tr[0] - vRx * padYFrac * hR + ux * px, tr[1] - vRy * padYFrac * hR + uy * px,
+            br[0] + vRx * padYFrac * hR + ux * px, br[1] + vRy * padYFrac * hR + uy * px,
+            bl[0] + vLx * padYFrac * hL - ux * px, bl[1] + vLy * padYFrac * hL - uy * px,
+        )
+        var s = (targetH / h).coerceIn(0.2f, 6f)
+        val fullW = (w + 2 * px); val fullH = h * (1 + 2 * padYFrac)
+        if (fullW * s > 3000f) s = 3000f / fullW
+        val ow = (fullW * s).toInt().coerceAtLeast(1); val oh = (fullH * s).toInt().coerceAtLeast(1)
+        val margin = (targetH * 0.3f).toInt().coerceAtLeast(8)
+
+        fun render(scale: Float, paint: Paint): Bitmap {
+            val ww = (fullW * scale).toInt().coerceAtLeast(1); val hh = (fullH * scale).toInt().coerceAtLeast(1)
+            val out = Bitmap.createBitmap(ww, hh, Bitmap.Config.ARGB_8888)
+            val m = android.graphics.Matrix()
+            m.setPolyToPoly(srcPts, 0, floatArrayOf(0f, 0f, ww.toFloat(), 0f, ww.toFloat(), hh.toFloat(), 0f, hh.toFloat()), 0, 4)
+            val c = Canvas(out)
+            c.drawColor(android.graphics.Color.WHITE)
+            c.drawBitmap(src, m, paint)
+            return out
+        }
+
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+        val body: Bitmap = when (v.look) {
+            Look.NORMAL -> render(s, paint)
             Look.SMOOTH -> {
-                // 화면 픽셀 격자·물결무늬를 없애기 위해 작게 줄였다가 다시 키움(부드럽게 흐림)
-                c.drawColor(android.graphics.Color.WHITE)
-                val sub = Bitmap.createBitmap(src, r.left, r.top, r.width(), r.height())
-                val small = Bitmap.createScaledBitmap(sub, (r.width() * s * 0.45f).toInt().coerceAtLeast(1), (r.height() * s * 0.45f).toInt().coerceAtLeast(1), true)
-                c.drawBitmap(small, null, RectF(pad.toFloat(), pad.toFloat(), pad + r.width() * s, pad + r.height() * s), paint)
-                if (sub != src) sub.recycle()
-                small.recycle()
-                return out
+                // 화면 픽셀 격자·물결무늬를 없애기 위해 작게 폈다가 다시 키움(부드럽게 흐림)
+                val small = render(s * 0.45f, paint)
+                Bitmap.createScaledBitmap(small, ow, oh, true).also { if (it !== small) small.recycle() }
             }
             Look.CONTRAST, Look.INVERT -> {
                 val cm = ColorMatrix().apply { setSaturation(0f) }
                 val k = if (v.look == Look.INVERT) -1.8f else 1.8f
                 val t = if (v.look == Look.INVERT) (0.5f * 1.8f + 0.5f) * 255f else (-0.5f * k + 0.5f) * 255f
                 cm.postConcat(ColorMatrix(floatArrayOf(k, 0f, 0f, 0f, t, 0f, k, 0f, 0f, t, 0f, 0f, k, 0f, t, 0f, 0f, 0f, 1f, 0f)))
-                paint.colorFilter = ColorMatrixColorFilter(cm)
-                c.drawColor(android.graphics.Color.WHITE)
+                val plain = render(s, paint)
+                val out = Bitmap.createBitmap(plain.width, plain.height, Bitmap.Config.ARGB_8888)
+                Canvas(out).drawBitmap(plain, 0f, 0f, Paint().apply { colorFilter = ColorMatrixColorFilter(cm) })
+                plain.recycle(); out
             }
         }
-        c.drawBitmap(src, r, RectF(pad.toFloat(), pad.toFloat(), pad + r.width() * s, pad + r.height() * s), paint)
-        return out
+        // 흰 여백 (인식기가 가장자리 글자를 놓치지 않도록)
+        val framed = Bitmap.createBitmap(body.width + margin * 2, body.height + margin * 2, Bitmap.Config.ARGB_8888)
+        Canvas(framed).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(body, margin.toFloat(), margin.toFloat(), null) }
+        body.recycle()
+        return framed
     }
 
     /** 각인 문자 설정. 사람이 직접 고친 경우(fromRecognition=false) 글자별 확인 표시는 지움(직접 입력 = 확인한 것으로 봄) */

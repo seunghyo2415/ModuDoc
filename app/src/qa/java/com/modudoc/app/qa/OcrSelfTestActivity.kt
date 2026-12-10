@@ -32,7 +32,11 @@ class OcrSelfTestActivity : Activity() {
         super.onCreate(savedInstanceState)
         CoroutineScope(Dispatchers.Main).launch {
             var ok = true
-            for ((name, bmp, expect) in listOf(Triple("light", screen(false), "KM8RMESA6VU186329"), Triple("dark", screen(true), "KM8RLES27VU167333"))) {
+            for ((name, bmp, expect) in listOf(
+                Triple("light", screen(false), "KM8RMESA6VU186329"), Triple("dark", screen(true), "KM8RLES27VU167333"),
+                Triple("tilted", skew(screen(false), side = false), "KM8RMESA6VU186329"),
+                Triple("side", skew(screen(false), side = true), "KM8RMESA6VU186329"),
+            )) {
                 try {
                     val k = TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build()).process(InputImage.fromBitmap(bmp, 0)).awaitResult()
                     log("$name KOREAN: " + k.text.replace('\n', '|'))
@@ -57,6 +61,19 @@ class OcrSelfTestActivity : Activity() {
             }
             log(if (ok) "RESULT PASS" else "RESULT FAIL")
         }
+    }
+
+    /** 기울어짐(약 12°) 또는 측면 촬영(한쪽이 작아 보이는 사다리꼴 원근) 흉내 */
+    private fun skew(src: Bitmap, side: Boolean): Bitmap {
+        val w = src.width.toFloat(); val h = src.height.toFloat()
+        val out = Bitmap.createBitmap(src.width + 400, src.height + 400, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out); c.drawColor(Color.rgb(25, 25, 25))
+        val m = android.graphics.Matrix()
+        val dst = if (side) floatArrayOf(200f, 200f, 200f + w * 0.8f, 330f, 200f + w * 0.8f, 200f + h - 130f, 200f, 200f + h)
+        else floatArrayOf(260f, 200f, 260f + w * 0.98f, 200f + w * 0.21f, 260f + w * 0.98f - h * 0.21f, 200f + w * 0.21f + h * 0.98f, 260f - h * 0.21f, 200f + h * 0.98f)
+        m.setPolyToPoly(floatArrayOf(0f, 0f, w, 0f, w, h, 0f, h), 0, dst, 0, 4)
+        c.drawBitmap(src, m, Paint(Paint.FILTER_BITMAP_FLAG))
+        return out
     }
 
     /** 모니터 프로그램 화면 비슷한 이미지: 표 + 크게 표시된 코드, 약한 줄무늬(모아레 흉내) */

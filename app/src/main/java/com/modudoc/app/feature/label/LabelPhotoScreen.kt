@@ -110,6 +110,11 @@ fun LabelPhotoScreen(onBack: () -> Unit, vm: LabelPhotoViewModel = viewModel()) 
     val takeOcr = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { vm.onOcrCaptured(it) }
     val pickProduct = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::onProductPicked) }
     // ② 글자 읽기용 사진을 갤러리에서 고르기 (이 사진은 읽기만 하고 저장·삭제하지 않음)
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scanOcr = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult.fromActivityResultIntent(res.data)
+            ?.pages?.firstOrNull()?.imageUri?.let { vm.recognizePhoto(it) }
+    }
     val pickOcr = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { u -> vm.recognizePhoto(u) } }
     var saveAfterFolder by remember { mutableStateOf(false) }
     val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { u ->
@@ -158,7 +163,7 @@ fun LabelPhotoScreen(onBack: () -> Unit, vm: LabelPhotoViewModel = viewModel()) 
             // ② 각인 문자 인식
             Step("② 각인 문자 인식 (모니터 화면 촬영)", done = code.isNotBlank()) {
                 if (bmp == null) Text(
-                    "모니터 찍는 요령\n• 화면 정면에서, 글자가 사진 가로의 절반 이상 차도록 가까이\n• 천장 조명이 화면에 비치지 않게 각도 조절\n• 물결무늬(줄무늬)가 보이면 조금 물러나거나 기울여서 다시\n• 흔들리지 않게 화면을 탭해 초점을 맞춘 뒤 촬영",
+                    "모니터 찍는 요령\n• 글자가 사진 가로의 절반 이상 차도록 가까이 (기울어지거나 옆에서 찍어도 자동 보정)\n• 천장 조명이 화면에 비치지 않게 각도 조절\n• 물결무늬(줄무늬)가 보이면 조금 물러나거나 기울여서 다시\n• 흔들리지 않게 화면을 탭해 초점을 맞춘 뒤 촬영",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -168,6 +173,21 @@ fun LabelPhotoScreen(onBack: () -> Unit, vm: LabelPhotoViewModel = viewModel()) 
                     OutlinedButton(onClick = { pickOcr.launch(arrayOf("image/*")) }, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Default.PhotoLibrary, null, Modifier.size(18.dp)); Text(" 갤러리")
                     }
+                }
+                // 옆에서·비스듬히 찍을 수밖에 없을 때: 화면 네 모서리를 찾아 반듯하게 펴 주는 스캐너(휴대폰 안에서 처리)
+                OutlinedButton(onClick = {
+                    val act = ctx as? android.app.Activity
+                    if (act == null) return@OutlinedButton
+                    val opts = com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.Builder()
+                        .setGalleryImportAllowed(false).setPageLimit(1)
+                        .setResultFormats(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+                        .setScannerMode(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.SCANNER_MODE_BASE)
+                        .build()
+                    com.google.mlkit.vision.documentscanner.GmsDocumentScanning.getClient(opts).getStartScanIntent(act)
+                        .addOnSuccessListener { sender -> scanOcr.launch(androidx.activity.result.IntentSenderRequest.Builder(sender).build()) }
+                        .addOnFailureListener { vm.message.value = "스캐너를 열 수 없습니다(Google Play 서비스 필요). [모니터 찍기]를 사용하세요." }
+                }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.CameraAlt, null, Modifier.size(18.dp)); Text(" 비스듬히 찍을 때: 화면 모서리 맞춰 찍기")
                 }
                 TextButton(onClick = vm::recognizeProduct, enabled = productUri != null) {
                     Icon(Icons.Default.TextFields, null, Modifier.size(18.dp)); Text(" ① 사진에서 바로 글자 읽기")
